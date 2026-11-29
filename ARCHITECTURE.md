@@ -262,9 +262,7 @@ The loop drains the command queue at the top of every iteration.
   given on resume.
 - On HTTP/1 the connection belongs to the transfer, and the read is paused.
 - An HTTP/3 stream is paused the same way, by withholding the QUIC stream's
-  credit (`MAX_STREAM_DATA`) with `gq_conn_stream_hold`, which needs a quickstep
-  that has it. Without it, `twist_http_pause_body` reports
-  `TWIST_ERR_UNSUPPORTED` on HTTP/3.
+  credit (`MAX_STREAM_DATA`) with `gq_conn_stream_hold`.
 - An upload on HTTP/2 or HTTP/3 waits for the stream's send window and for room
   in the connection's queue, and pauses its source while it waits; it never
   pauses the connection's read. On HTTP/2 other requests go on the session
