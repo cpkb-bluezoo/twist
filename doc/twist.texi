@@ -2441,7 +2441,8 @@ run on, for the next transfer started on it.
 
 @subheading Requirements
 
-SSH comes from the foxtrot library, which needs libgcrypt 1.12.4 or later.
+SSH comes from the foxtrot library, version 0.0.1 or later, which needs
+libgcrypt 1.12.4 or later.
 
 @node SMB and SMBS
 @chapter SMB and SMBS

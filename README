@@ -47,8 +47,10 @@ doc/twist.1 is the short man page.
 Dependencies
 ------------
 
-  - quickstep, installed so that pkg-config can see quickstep.pc
-  - foxtrot, the SSH engine, installed so that pkg-config can see foxtrot.pc
+  - quickstep 0.0.4 or later, installed so that pkg-config can see
+    quickstep.pc
+  - foxtrot 0.0.1 or later, the SSH engine, installed so that pkg-config can
+    see foxtrot.pc
   - libgcrypt 1.12.4 or later, which foxtrot needs, and which the loader
     must find ahead of any older system copy (configure checks this)
   - zlib
