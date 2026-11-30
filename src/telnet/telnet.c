@@ -1154,6 +1154,7 @@ twist_telnet_attach (struct twist_transfer *transfer)
     return TWIST_ERR_NOMEM;
   if (t->finished)
     return transfer->result;
+  twist_mail_link_pausable (&t->link, transfer);
   rc = twist_mail_link_open (&t->link, transfer, &telnet_handler, t,
                              telnet_fail);
   if (rc != TWIST_OK)

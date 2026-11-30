@@ -225,6 +225,9 @@ void twist_sftp_recycle (struct twist_sftp_xfer *state);
    for it goes on.  */
 void twist_sftp_drained (struct twist_sftp_xfer *state);
 int twist_sftp_idle (const struct twist_sftp_xfer *state);
+/* The application can take more of the body after a pause: ask for what was
+   not asked for meanwhile.  */
+void twist_sftp_wanted (struct twist_sftp_xfer *state);
 int twist_sftp_next (struct twist_ssh *s);
 
 #endif /* TWIST_SSH_INT_H */

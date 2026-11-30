@@ -844,6 +844,23 @@ twist_ssh_free (void *p)
   free (s);
 }
 
+/* The application's write callback has room again.  The server was stopped by
+   not being asked for more, so there is no pause function to match.  */
+static void
+ssh_wanted (struct twist_transfer *transfer)
+{
+  struct twist_ssh *s = transfer->state;
+
+  if (s == NULL || transfer->state_free != twist_ssh_free || s->sftp == NULL
+      || twist_ssh_done (s))
+    return;
+  /* From the application, not from inside the session: what is asked of the
+     session is done when it is back.  */
+  twist_ssh_enter (s);
+  twist_sftp_wanted (s->sftp);
+  twist_ssh_leave (s);
+}
+
 struct twist_ssh *
 twist_ssh_new (struct twist_transfer *transfer, int live)
 {
@@ -869,6 +886,7 @@ twist_ssh_new (struct twist_transfer *transfer, int live)
     }
   transfer->state = s;
   transfer->state_free = twist_ssh_free;
+  transfer->resume_fn = ssh_wanted;
   return s;
 }
 
@@ -893,6 +911,7 @@ ssh_resume (struct twist_transfer *transfer)
   s->transfer = transfer;
   transfer->state = s;
   transfer->state_free = twist_ssh_free;
+  transfer->resume_fn = ssh_wanted;
   s->finished = s->ending = s->pending_err = 0;
   s->depth = s->end_pending = s->end_err = 0;
   s->read_paused = 0;

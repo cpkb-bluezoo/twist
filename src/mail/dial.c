@@ -313,6 +313,35 @@ twist_mail_link_attach (struct twist_mail_link *link,
   arm_timeout (link);
 }
 
+/* The application's write callback is full: the connection stops reading, and
+   what is already on its way is held by the transfer.  */
+static void
+link_pause (struct twist_transfer *t)
+{
+  struct twist_mail_link *link = t->pause_link;
+
+  if (link->conn != NULL)
+    twist_endpoint_pause_read (twist_connection_endpoint (link->conn));
+}
+
+static void
+link_resume (struct twist_transfer *t)
+{
+  struct twist_mail_link *link = t->pause_link;
+
+  if (link->conn != NULL)
+    twist_endpoint_resume_read (twist_connection_endpoint (link->conn));
+}
+
+void
+twist_mail_link_pausable (struct twist_mail_link *link,
+                          struct twist_transfer *transfer)
+{
+  transfer->pause_link = link;
+  transfer->pause_fn = link_pause;
+  transfer->resume_fn = link_resume;
+}
+
 void
 twist_mail_link_close (struct twist_mail_link *link)
 {

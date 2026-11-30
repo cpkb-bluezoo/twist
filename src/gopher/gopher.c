@@ -333,6 +333,7 @@ twist_gopher_attach (struct twist_transfer *transfer)
     return TWIST_ERR_NOMEM;
   if (g->finished)
     return transfer->result;
+  twist_mail_link_pausable (&g->link, transfer);
   rc = twist_mail_link_open (&g->link, transfer, &gopher_handler, g,
                              gopher_fail);
   if (rc != TWIST_OK)

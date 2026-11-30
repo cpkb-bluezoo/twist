@@ -20,7 +20,7 @@ AM_TESTS_ENVIRONMENT = \
 
 noinst_HEADERS = check.h http-ev.h feed.h body.h
 
-PROGRAM_TESTS = test-reactor test-engine test-http test-auth test-asn1 test-ntlm test-spnego test-smb test-smb-session test-smb-xfer test-dns test-resolve test-race test-conn-rate test-conn-out test-push test-fio test-fd test-upload test-relay test-sink test-fdopt test-route \
+PROGRAM_TESTS = test-reactor test-engine test-http test-auth test-asn1 test-ntlm test-spnego test-smb test-smb-session test-smb-xfer test-dns test-resolve test-race test-conn-rate test-conn-out test-push test-fio test-fd test-upload test-relay test-sink test-pause test-fdopt test-route \
 	test-ftp test-mail test-mqtt test-ldap test-ws test-gopher test-rtsp test-dict test-telnet \
 	test-tftp test-file test-tls test-errors test-coding test-ssh \
 	test-quote test-rate test-glob test-vars test-progress test-bar test-meter test-origin test-runtime-threads test-proxyenv test-env test-template test-masque test-threads test-fdtable
@@ -53,6 +53,7 @@ test_fd_SOURCES = test-fd.c check.c
 test_upload_SOURCES = test-upload.c check.c
 test_relay_SOURCES = test-relay.c check.c
 test_sink_SOURCES = test-sink.c check.c
+test_pause_SOURCES = test-pause.c check.c
 test_fdopt_SOURCES = test-fdopt.c check.c
 test_route_SOURCES = test-route.c check.c
 test_ftp_SOURCES = test-ftp.c check.c
@@ -86,6 +87,7 @@ test_origin_SOURCES = test-origin.c check.c
 test_runtime_threads_SOURCES = test-runtime-threads.c check.c
 test_runtime_threads_LDADD = $(LDADD) -lpthread
 test_origin_LDADD = $(LDADD) -lpthread
+test_pause_LDADD = $(LDADD) -lpthread
 test_threads_LDADD = $(LDADD) -ldl
 test_env_LDADD = $(LDADD) $(QUICKSTEP_LIBS)
 test_bar_SOURCES = test-bar.c check.c ../src/bar.c

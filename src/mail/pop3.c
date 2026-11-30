@@ -570,6 +570,7 @@ twist_pop3_attach (struct twist_transfer *transfer)
   p = twist_pop3_new (transfer, 1);
   if (p == NULL)
     return TWIST_ERR_NOMEM;
+  twist_mail_link_pausable (&p->link, transfer);
   rc = twist_mail_link_open (&p->link, transfer, &pop3_handler, p, pop3_fail);
   if (rc != TWIST_OK)
     pop3_complete (p, rc);

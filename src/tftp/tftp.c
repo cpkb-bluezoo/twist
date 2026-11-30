@@ -91,6 +91,9 @@ struct twist_tftp
   } dest;
   socklen_t dest_len;
   int locked;
+  /* The last block is not acknowledged yet, because the application cannot
+     take more: the server sends no further until it is.  */
+  int held_ack;
   const char *upload_data;
   size_t upload_len;
   size_t upload_off;
@@ -566,7 +569,7 @@ handle_data (struct twist_tftp *t, const uint8_t *data, size_t len)
   int rc;
 
   if (block == t->block)
-    return send_ack (t, block);
+    return t->held_ack ? TWIST_OK : send_ack (t, block);
   if (block != expect)
     return TWIST_OK;
   if (payload > (size_t) t->blksize)
@@ -576,6 +579,20 @@ handle_data (struct twist_tftp *t, const uint8_t *data, size_t len)
     return rc;
   t->block = block;
   t->retries = 0;
+  /* A full block that leaves the application full is not acknowledged until
+     it has room, and nothing is sent meanwhile, not even for the server's
+     copies of the block.  The last block is acknowledged regardless, as
+     nothing more is coming.  */
+  if (t->transfer->sink_paused && payload == (size_t) t->blksize)
+    {
+      t->held_ack = 1;
+      if (t->timer != NULL)
+        {
+          twist_timer_cancel (t->timer);
+          t->timer = NULL;
+        }
+      return TWIST_OK;
+    }
   rc = send_ack (t, block);
   if (rc != TWIST_OK)
     return rc;
@@ -975,6 +992,25 @@ twist_tftp_free (void *p)
   free (t);
 }
 
+/* The application's write callback has room again: the block that was held is
+   acknowledged.  */
+static void
+tftp_wanted (struct twist_transfer *transfer)
+{
+  struct twist_tftp *t = transfer->state;
+  int rc;
+
+  if (t == NULL || transfer->state_free != twist_tftp_free || t->finished
+      || !t->held_ack)
+    return;
+  t->held_ack = 0;
+  rc = send_ack (t, t->block);
+  if (rc != TWIST_OK)
+    tftp_finish (t, rc);
+  else
+    arm_timer (t);
+}
+
 struct twist_tftp *
 twist_tftp_new (struct twist_transfer *transfer, int live)
 {
@@ -994,6 +1030,7 @@ twist_tftp_new (struct twist_transfer *transfer, int live)
   t->retry_ms = TFTP_RETRY_MS;
   transfer->state = t;
   transfer->state_free = twist_tftp_free;
+  transfer->resume_fn = tftp_wanted;
   if (transfer->proxy != NULL && transfer->proxy[0] != 0)
     {
       tftp_finish (t, TWIST_ERR_UNSUPPORTED);

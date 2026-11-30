@@ -474,6 +474,7 @@ twist_dict_attach (struct twist_transfer *transfer)
     return TWIST_ERR_NOMEM;
   if (d->finished)
     return transfer->result;
+  twist_mail_link_pausable (&d->link, transfer);
   rc = twist_mail_link_open (&d->link, transfer, &dict_handler, d, dict_fail);
   if (rc != TWIST_OK)
     dict_complete (d, rc);

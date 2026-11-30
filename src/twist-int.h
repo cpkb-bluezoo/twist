@@ -223,6 +223,8 @@ struct twist_transfer
   size_t held_cap;
   void (*pause_fn) (struct twist_transfer *);
   void (*resume_fn) (struct twist_transfer *);
+  /* The link they stop, for twist_mail_link_pausable.  */
+  struct twist_mail_link *pause_link;
   /* The upload as the application pushes it, and the descriptors it gave.  */
   int push_upload;
   struct push_src *push_src;
@@ -2634,6 +2636,11 @@ int twist_mail_link_open (struct twist_mail_link *link, struct twist_transfer *t
                           const struct twist_protocol_handler *handler,
                           void *user, void (*fail) (void *user, int err));
 void twist_mail_link_close (struct twist_mail_link *link);
+/* For a protocol whose body is what it reads from LINK: while the application
+   cannot take more of it, TRANSFER does not read the connection.  LINK is part
+   of the handler's state.  */
+void twist_mail_link_pausable (struct twist_mail_link *link,
+                               struct twist_transfer *transfer);
 /* Making the connection has a time limit (the transfer's connect timeout)
    that runs from the start of the dial to the moment the protocol says it is
    up: the lookup, the TCP connect, a proxy, and a protocol's greeting and

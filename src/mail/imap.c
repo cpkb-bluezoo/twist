@@ -812,6 +812,7 @@ twist_imap_attach (struct twist_transfer *transfer)
   m = twist_imap_new (transfer, 1);
   if (m == NULL)
     return TWIST_ERR_NOMEM;
+  twist_mail_link_pausable (&m->link, transfer);
   rc = twist_mail_link_open (&m->link, transfer, &imap_handler, m, imap_fail);
   if (rc != TWIST_OK)
     imap_complete (m, rc);

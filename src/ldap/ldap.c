@@ -1058,6 +1058,7 @@ twist_ldap_attach (struct twist_transfer *transfer)
     return TWIST_ERR_NOMEM;
   if (l->finished)
     return transfer->result;
+  twist_mail_link_pausable (&l->link, transfer);
   rc = twist_mail_link_open (&l->link, transfer, &ldap_handler, l, ldap_fail);
   if (rc != TWIST_OK)
     ldap_complete (l, rc);

@@ -148,6 +148,9 @@ struct twist_sftp_xfer
   int up_failed;
   unsigned outstanding;		/* Writes not yet answered.  */
 
+  /* The next READDIR is waiting for the application to take more.  */
+  int list_wait;
+
   /* Requests the client took and the server has not answered.  */
   unsigned inflight;
   int pumping;			/* pump_writes is under way.  */
@@ -648,14 +651,17 @@ pace (struct twist_sftp_xfer *g, void (*pump) (struct twist_sftp_xfer *))
   return 1;
 }
 
-/* Send what is waiting to go, then new chunks while there is room.  */
+/* Send what is waiting to go, then new chunks while there is room.  Nothing
+   is asked for while the application cannot take more: that is what stops the
+   server, and what is held is what was already asked for.  */
 static void
 pump_reads (struct twist_sftp_xfer *g)
 {
   struct slot *sl;
   int rc;
 
-  if (!g->have_handle || g->eof || g->closing || twist_ssh_done (g->ssh))
+  if (!g->have_handle || g->eof || g->closing || twist_ssh_done (g->ssh)
+      || g->ssh->transfer->sink_paused)
     return;
   for (sl = g->slots; sl != NULL; sl = sl->next)
     {
@@ -1216,7 +1222,25 @@ list_response (struct twist_sftp_xfer *g, const gf_sftp_response *r)
       close_file (g);
       return;
     }
+  if (g->ssh->transfer->sink_paused)
+    {
+      g->list_wait = 1;
+      return;
+    }
   ask_more_names (g);
+}
+
+void
+twist_sftp_wanted (struct twist_sftp_xfer *g)
+{
+  if (g->list_wait)
+    {
+      g->list_wait = 0;
+      if (!g->closing && !twist_ssh_done (g->ssh))
+        ask_more_names (g);
+    }
+  else if (!g->list && !g->put)
+    pump_reads (g);
 }
 
 /* ---- the file ---- */

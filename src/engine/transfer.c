@@ -89,6 +89,15 @@ twist_transfer_pool (struct twist_transfer *transfer)
   return NULL;
 }
 
+/* The pause and resume functions are the handler's, and read its state.  */
+static void
+forget_hooks (struct twist_transfer *transfer)
+{
+  transfer->pause_fn = NULL;
+  transfer->resume_fn = NULL;
+  transfer->pause_link = NULL;
+}
+
 /* Release the state of the transfer.  It owns the connection, which is
    released against the loop, so this must happen while the loop is alive:
    when the handle leaves its runtime, not when the handle is cleaned up.  */
@@ -103,6 +112,7 @@ twist_transfer_release (struct twist_transfer *transfer)
 
   transfer->state = NULL;
   transfer->state_free = NULL;
+  forget_hooks (transfer);
   if (state_free != NULL && state != NULL)
     state_free (state);
 }
@@ -119,6 +129,7 @@ twist_transfer_chain (struct twist_transfer *transfer)
      next hop begun, as for a redirect within one handler.  */
   transfer->state = NULL;
   transfer->state_free = NULL;
+  forget_hooks (transfer);
   if (state_free != NULL && state != NULL)
     state_free (state);
   transfer->http_version_seen = 0;

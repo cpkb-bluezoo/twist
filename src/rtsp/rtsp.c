@@ -525,6 +525,7 @@ twist_rtsp_attach (struct twist_transfer *transfer)
     return TWIST_ERR_NOMEM;
   if (r->finished)
     return transfer->result;
+  twist_mail_link_pausable (&r->link, transfer);
   rc = twist_mail_link_open (&r->link, transfer, &rtsp_handler, r, rtsp_fail);
   if (rc != TWIST_OK)
     rtsp_complete (r, rc);

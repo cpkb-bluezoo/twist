@@ -3694,6 +3694,9 @@ struct tcp_server
   int late_eof;			/* Set on each server it makes.  */
   int read_delay_ms;		/* A server that reads slowly.  */
   uint32_t max_read;		/* The most a read asked for, on any.  */
+  const uint8_t *file;		/* Served instead of the usual one, if set.  */
+  size_t filelen;
+  unsigned batch;		/* Entries to a READDIR answer, if set.  */
   char urlhost[128];		/* The host as a URL writes it.  */
   char khost[128];		/* As known_hosts names it.  */
 };
@@ -3823,6 +3826,13 @@ ts_serve (void *arg)
                 }
               c->fd = fd;
               c->sv->late_eof = ts->late_eof;
+              if (ts->file != NULL)
+                {
+                  c->sv->file = ts->file;
+                  c->sv->filelen = ts->filelen;
+                }
+              if (ts->batch != 0)
+                c->sv->batch = ts->batch;
               pthread_mutex_lock (&ts->mu);
               ts->accepted++;
               pthread_mutex_unlock (&ts->mu);
@@ -4267,6 +4277,122 @@ test_upload_backpressure (void)
          "with little queued ahead of the server");
   twist_transfer_free (up);
   twist_runtime_free (runtime);
+  ts_stop (&ts);
+}
+
+/* What a transfer that pauses has taken of what it was sent, and whether all
+   of it was as it should be.  */
+struct pauser
+{
+  const uint8_t *want;
+  size_t len, got;
+  int pause;			/* Pause at the next piece.  */
+  int paused, wrong;
+};
+
+static size_t
+pausing_collect (char *ptr, size_t size, size_t nmemb, void *user)
+{
+  struct pauser *p = user;
+  size_t n = size * nmemb;
+
+  if (p->pause)
+    {
+      p->pause = 0;
+      p->paused = 1;
+      return TWIST_WRITEFUNC_PAUSE;
+    }
+  if (p->want != NULL
+      && (p->got + n > p->len || memcmp (ptr, p->want + p->got, n) != 0))
+    p->wrong = 1;
+  p->got += n;
+  return n;
+}
+
+/* Fetch URL_PATH from TS with a callback that is full at the first piece, and
+   resume it after a while.  Returns the most that was held meanwhile.  */
+static size_t
+get_paused (struct tcp_server *ts, const char *scheme, const char *path,
+            struct pauser *p)
+{
+  struct twist_runtime *runtime = twist_runtime_new ();
+  struct twist_transfer *t = tcp_transfer (0, "secret", NULL);
+  struct check_job job;
+  char url[200];
+  size_t held = 0;
+  int k;
+
+  memset (&job, 0, sizeof job);
+  snprintf (url, sizeof url, "%s://alice@%s:%d%s", scheme, ts->urlhost,
+            ts->port, path);
+  twist_transfer_setopt (t, TWISTOPT_URL, url);
+  twist_transfer_setopt (t, TWISTOPT_WRITEFUNCTION, pausing_collect);
+  twist_transfer_setopt (t, TWISTOPT_WRITEDATA, p);
+  p->pause = 1;
+  check (twist_runtime_start (runtime, t, check_job_done, &job) == TWIST_OK,
+         "a paused download starts");
+  for (k = 0; k < 2000 && !p->paused && !job.done; k++)
+    twist_runtime_run_once (runtime, 10);
+  /* A second of loopback, which is far more than it takes to be sent all
+     that is asked for.  */
+  for (k = 0; k < 100 && !job.done; k++)
+    {
+      usleep (10000);
+      twist_runtime_run_once (runtime, 0);
+      if (!job.done && t->held_len > held)
+        held = t->held_len;
+    }
+  check (p->paused && !job.done, "it paused and is still going");
+  if (!job.done)
+    twist_transfer_resume (t);
+  check_pump (runtime, &job, 60000);
+  check (job.done && job.result == TWIST_OK, "resumed, it ends well");
+  twist_transfer_free (t);
+  twist_runtime_free (runtime);
+  return held;
+}
+
+/* A write callback that is full stops the requests for more: what is held is
+   what had been asked for, and not the rest of the file.  */
+static void
+test_download_pause (void)
+{
+  enum { LEN = 8 * 1024 * 1024 };
+  struct tcp_server ts;
+  struct pauser p;
+  uint8_t *file = malloc (LEN);
+  size_t i, held;
+
+  check (file != NULL, "a big file");
+  if (file == NULL)
+    return;
+  for (i = 0; i < LEN; i++)
+    file[i] = (uint8_t) (i * 11 + (i >> 12));
+  check (ts_start (&ts) == 0, "server");
+  ts.file = file;
+  ts.filelen = LEN;
+  memset (&p, 0, sizeof p);
+  p.want = file;
+  p.len = LEN;
+  held = get_paused (&ts, "sftp", "/data.bin", &p);
+  check (held <= 1024 * 1024, "sftp: no more is asked for while paused");
+  check (p.got == LEN && !p.wrong, "sftp: all of the file, in order");
+  memset (&p, 0, sizeof p);
+  p.want = file;
+  p.len = LEN;
+  held = get_paused (&ts, "scp", "/data.bin", &p);
+  check (held <= 1024 * 1024, "scp: no more is asked for while paused");
+  check (p.got == LEN && !p.wrong, "scp: all of the file, in order");
+  ts_stop (&ts);
+  free (file);
+
+  /* A directory is asked for in the same way, a batch at a time.  */
+  check (ts_start (&ts) == 0, "server");
+  ts.batch = 16;
+  memset (&p, 0, sizeof p);
+  held = get_paused (&ts, "sftp", "/big/", &p);
+  check (held <= 16 * 96, "a listing: no more is asked for while paused");
+  check (p.got > BIG_DIR_N * 40u, "a listing: all of it");
   ts_stop (&ts);
 }
 
@@ -6081,6 +6207,7 @@ run_tests (void)
   test_reuse_after_missing ();
   test_reuse_mixed ();
   test_upload_backpressure ();
+  test_download_pause ();
   test_reuse_terms ();
   test_reuse_hung_up ();
   test_reuse_closed_as_taken ();

@@ -750,6 +750,7 @@ twist_mqtt_attach (struct twist_transfer *transfer)
     return TWIST_ERR_NOMEM;
   if (m->finished)
     return transfer->result;
+  twist_mail_link_pausable (&m->link, transfer);
   rc = twist_mail_link_open (&m->link, transfer, &mqtt_handler, m, mqtt_fail);
   if (rc != TWIST_OK)
     mqtt_complete (m, rc);

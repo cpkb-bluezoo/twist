@@ -228,6 +228,29 @@ test_piece_size (void)
   free (data);
 }
 
+/* The pause and resume functions are the handler's, and read its state: they
+   go when the state does, so that the next handler of the transfer, which may
+   set neither, is not stopped or let go by the last one's.  */
+static void
+test_hooks_end_with_state (void)
+{
+  struct sink s;
+  struct twist_transfer *t;
+
+  memset (&s, 0, sizeof s);
+  t = make (&s);
+  twist_transfer_release (t);
+  check (t->pause_fn == NULL && t->resume_fn == NULL,
+         "a handler's hooks are gone when its state is released");
+  twist_transfer_free (t);
+
+  t = make (&s);
+  twist_transfer_chain (t);
+  check (t->pause_fn == NULL && t->resume_fn == NULL,
+         "and when another handler takes the transfer over");
+  twist_transfer_free (t);
+}
+
 int
 main (void)
 {
@@ -235,5 +258,6 @@ main (void)
   test_pause_resume ();
   test_end_waits ();
   test_short_and_bound ();
+  test_hooks_end_with_state ();
   return tests_finish ();
 }
