@@ -35,25 +35,23 @@ fills with `TcpEndpoint` plus `QuicEngine`.
 | - scheme table (not only HTTP)               |
 +----------------------------------------------+
 | Runtime                                      |
-| - One loop                                   |
+| - One loop, or several lanes                 |
 | - Kept connections, names, sessions          |
 | - Cookie jar, HSTS and Alt-Svc lists         |
 | - Storage pool (bounded blocking work)       |
 | - Completion callbacks, from the loop        |
 +----------------------------------------------+
-| Loop (single-threaded, no hidden threads)   |
+| Loop (single-threaded, no hidden threads)    |
 | - Owns connections                           |
 | - Timer heap                                 |
 | - Command queue                              |
-| - Buffer pool                                |
 | - Exposes: on_readable, on_writable,         |
-|             on_timer, next_timeout            |
+|             on_timer, next_timeout           |
 +----------------------------------------------+
 | Poll Backend (thin wrapper)                  |
-| - Linux: epoll                              |
+| - Linux: epoll                               |
 | - BSD/macOS: kqueue                          |
-| - Windows: IOCP or wepoll                   |
-| - Later: io_uring                           |
+| - Linux: io_uring for regular-file I/O       |
 +----------------------------------------------+
 | quickstep Library                            |
 | - gq_conn, gq_endpoint (stateless)           |
@@ -123,7 +121,6 @@ Each loop owns:
 - A timer heap
 - A command queue (MPSC)
 - A waker (eventfd on Linux, pipe on macOS)
-- A buffer pool
 
 The loop exposes:
 - `on_readable(fd, events)` - Socket is readable
@@ -201,7 +198,9 @@ call that made the callback may be running on it.
 
 - **MPSC command queue**: Multiple producers, single consumer
 - **Waker**: Wakes the loop when new commands arrive
-- **Commands**: register, task, with_conn, shutdown
+- **Commands**: a function and its argument, run on the loop's thread. The
+  workers of the storage pool post their results this way, and so does a
+  runtime to start, cancel or stop a transfer on another lane.
 
 The loop drains the command queue at the top of every iteration.
 
@@ -210,11 +209,12 @@ The loop drains the command queue at the top of every iteration.
 - **Bounded queue** for blocking work
 - **Submit when full**: Fails immediately
 - **The reactor thread never blocks**
-- Results come back through `Endpoint.execute()`
-- **Two pools**: one loads SSH keys and `known_hosts`; the other (`xfer`) is
-  for the reads and writes of regular files in transfers, so that a read that
-  does not return cannot hold up those loads. Both are two threads, or one for
-  each loop.
+- Results come back to the loop as a command (`twist_loop_cmd_post`)
+- **Three pools**: one loads SSH keys and `known_hosts` (`storage`); `xfer` is
+  for the reads of regular files in transfers and `xfer_w` for the writes, so
+  that a read that does not return cannot hold up those loads, and neither
+  readers nor writers can fill the pool the other needs. Each is two threads,
+  or one for each loop.
 
 ### Upload Sources
 
@@ -266,7 +266,10 @@ The loop drains the command queue at the top of every iteration.
   and what follows (at most 4 MiB, then it stops with an error), and gives it
   again, in order, on `twist_transfer_resume`. The handler's pause function
   stops the peer where it can: an HTTP/2 stream's window, an HTTP/3 stream's
-  credit, a TCP read, the file pipeline. The end of a transfer that succeeded
+  credit, a TCP read (the protocols that dial with the shared link, through
+  `twist_mail_link_pausable`), the file pipeline, SFTP asking for no more
+  blocks or names, and TFTP holding an acknowledgement. A handler that takes a
+  body and cannot stop its peer is a bug, since what is held is bounded. The end of a transfer that succeeded
   waits for the held body, so the program never hears of the end before it has
   the body.
 - **Read pause.** A read callback returns `TWIST_READFUNC_PAUSE` for "not yet";
@@ -289,9 +292,10 @@ The loop drains the command queue at the top of every iteration.
 - A regular file cannot be polled, so its reads and writes are jobs on the
   transfer pool (`reactor/fileio.c`). The job is a worker for the life of the
   transfer.
-- Chunks are 16 KiB with four in flight. The worker posts each to the loop,
-  and the loop acknowledges it once it is done with it; a worker with four
-  unacknowledged chunks waits. A paused consumer holds chunks
+- A read chunk is 256 KiB (`TWIST_READ_CHUNK` sets it) and a write chunk the
+  same (`TWIST_WRITE_CHUNK`), with four in flight (`TWIST_FIO_PIPELINE`). The
+  worker posts each to the loop, and the loop acknowledges it once it is done
+  with it; a worker with four unacknowledged chunks waits. A paused consumer holds chunks
   unacknowledged, which stops the worker.
 - The same pipeline writes: the loop gives the worker chunks (`twist_fio_write`
   says when there is no room), and the worker acknowledges each once written.
@@ -307,7 +311,7 @@ The loop drains the command queue at the top of every iteration.
 - On Linux with liburing the same calls go through io_uring instead
   (`reactor/uringio.c`; one ring to a loop, found by `twist_loop_ext`, made when
   first wanted, with an eventfd the loop watches like any descriptor). There is
-  no worker: the loop's thread submits up to four reads or writes of 16 KiB, the
+  no worker: the loop's thread submits up to four reads or writes, the
   kernel does them, and the completions are reaped on the loop, delivered in
   order, and acknowledged by the callback returning, as before. The open of a file
   to read is the transfer's own and runs as one short job of the pool. Letting
@@ -400,7 +404,7 @@ with `twist_connection_set_handler`. Its state is whatever the endpoint's
 
 - **Level-triggered**: Read interest drops when handler pauses or inbound
   buffer hits ceiling
-- **Write interest**: Set only while net_out is non-empty
+- **Write interest**: Set only while the outbound queue is non-empty
 - **Edge trigger**: Can wait (not required)
 
 ## External Driver Support
@@ -424,8 +428,9 @@ is told every time, since what ran in between may have made another due.
 
 - **Linux**: epoll
 - **BSD/macOS**: kqueue
-- **Windows**: IOCP or wepoll's epoll emulation
-- **Future**: io_uring
+- **Not built**: Windows (IOCP, or wepoll's epoll emulation) and io_uring as a
+  poll backend. io_uring is used on Linux for the reads and writes of regular
+  files only (`reactor/uringio.c`).
 
 **Nothing above Loop mentions epoll_event**. The connection and handler stay on
 the readiness model so quickstep's pull API doesn't have to change when a
@@ -433,12 +438,15 @@ completion queue shows up underneath.
 
 ## DNS Strategy
 
-- **Not getaddrinfo on reactor thread** - This is the bug both Gumdrop and
-  Hopf avoid
-- **DNS queries are UDP sockets** on the destination reactor
-- **In-tree resolver** as another datagram handler
-- **DoH** (DNS over HTTPS) as a future protocol
-- **c-ares** as a reasonable temporary implementation
+- **Not getaddrinfo**: twist has its own resolver (`src/dns/`), so a lookup
+  never blocks the loop's thread.
+- **Queries are datagram or stream endpoints on the loop**: UDP (retried over
+  TCP when the answer is truncated), TCP, DoT, DoQ and DoH. DoH is an HTTP
+  transfer used as a resolver, not a special case in the poll backend.
+- **The resolver's own name** is looked up with UDP, DoQ or DoT and never with
+  DoH, so that a lookup cannot recurse. With no resolver configured, DDR
+  (RFC 9462) finds an encrypted one.
+- Answers are cached by the runtime and shared by its lanes.
 
 ## Implementation Notes
 
@@ -448,8 +456,8 @@ completion queue shows up underneath.
   a connection pinned to that thread for life
 - **Accept loop** with admission control and round-robin (AcceptSelectorLoop,
   Hopf AcceptLoop). Twist is a client and has none.
-- **Outbound dial round-robin** (Runtime::connect). Twist has one loop to dial
-  on.
+- **Outbound dial round-robin** (Runtime::connect). A runtime with several
+  lanes places each transfer on one when it starts (see Thread Model).
 - **Per-reactor timer queue**: Hopf keeps it on the reactor thread and passes
   the next deadline into poll. Gumdrop's per-loop ScheduledTimer is a second
   thread that hops callbacks back.
@@ -457,17 +465,17 @@ completion queue shows up underneath.
   Gumdrop (ConcurrentLinkedQueue and Selector.wakeup)
 - **Bounded storage pool** for blocking work: Submitting when the queue is
   full fails immediately. The reactor thread never blocks, and the result
-  comes back through Endpoint.execute / ConnHandle.
-- **Buffer pool** owned by the reactor thread, because a connection's buffers
-  are never touched from another thread.
+  comes back to the loop as a command.
+- **Buffers owned by the reactor thread**, because a connection's buffers are
+  never touched from another thread.
 
 ### Protocol Face
 
 Two types:
 1. **Endpoint**: The plaintext pipe (send, close, pause_read/resume_read,
-   on_write_ready, execute, schedule_timer)
+   on_write_ready)
 2. **ProtocolHandler**: The state machine (connected, receive, disconnected,
-   security_established, error)
+   security_established, error, read_finished, datagram)
 
 **receive** uses compact-buffer semantics: the handler advances past the bytes
 it consumed, and the suffix stays for the next call. TLS, DTLS, and QUIC sit
@@ -497,8 +505,8 @@ the unit of work. It is the job and its result, and a runtime runs it:
 
 The proxy wrapper is a protocol handler that runs before the scheme
 handler. When the tunnel is up it calls the inner handler's `connected`.
-HTTP CONNECT and SOCKS5 are that wrapper (SOCKS4 and an https proxy are
-refused, not guessed at). SOCKS is not copied into every protocol.
+HTTP CONNECT, SOCKS4, SOCKS4a and SOCKS5 are that wrapper (an https proxy is
+a tunnel instead, below). SOCKS is not copied into every protocol.
 
 The wrapper takes only the bytes that were the proxy's own: an SSH or SMTP
 server speaks first, so its banner can arrive in the same read as the reply, and
@@ -521,8 +529,9 @@ identity is the same, and the same key counts the connections to an origin
 against the limit, so transfers with other settings count apart. Idle endpoints
 are never migrated.
 
-`FILE` is not a socket. It is a job on the storage pool, and the result
-comes back through `execute`. TFTP and DNS are datagram handlers on the
+`FILE` is not a socket. Its reads and writes are jobs on the storage pool
+(the file pipeline, above), and the results come back to the loop as commands.
+TFTP and DNS are datagram handlers on the
 loop. QUIC is one UDP registration on the loop; each stream is then an
 endpoint. DoH is the HTTP scheme used as a resolver, not a special case
 in the poll backend.
@@ -542,26 +551,27 @@ does not end the transfer; the server closing does.
 
 ## Scheme table
 
-Every URL scheme twist knows has a row. HTTP is the first row with a real
-handler. The others stay in the table so the URL parser, the runtime
-interface and the CLI accept them and so the implementation that lands
-later is a new `attach` function, not a new reactor.
+Every URL scheme twist knows has a row in the table (`src/engine/scheme.c`),
+and a row is an `attach` function, not a new reactor. The table below lists
+the kind of handler each has. `rtmp` and `rtmps` are recognised, so that the
+URL parser and the command line accept them, but their handler only reports
+that the scheme is not implemented.
 
-| Scheme | Kind of handler | Where the state machine already exists |
-| --- | --- | --- |
-| http, https | TCP endpoint, TLS under it, H1/H2/H3 | hopf-http, gumdrop HttpClient |
-| ws, wss | HTTP upgrade on that endpoint | hopf-websocket |
-| ftp, ftps | control plus a same-loop data endpoint | hopf-ftp, gumdrop FtpClient |
-| smtp, smtps, imap, imaps, pop3, pop3s | TCP, STARTTLS via `start_client_tls` | hopf and gumdrop clients |
-| mqtt | TCP endpoint | hopf-mqtt, gumdrop MqttClient |
-| ldap, ldaps | TCP endpoint | hopf-ldap, gumdrop LdapClient |
-| dict, gopher, gophers, telnet, rtsp | TCP endpoint | new, small |
-| tftp | datagram handler | new |
-| file | storage pool | new |
-| scp, sftp | TCP endpoint, SSH session (foxtrot) on it, SFTP on a channel | foxtrot |
-| smb | TCP endpoint, SMB 3.1.1 session layer (negotiate, NTLMv2 in SPNEGO, keys, AES-GCM) on it | new |
-| smbs | QUIC stream, the same session layer on it | new |
-| rtmp, rtmps | TCP endpoint | new, large |
+| Scheme | Kind of handler |
+| --- | --- |
+| http, https | TCP endpoint, TLS under it, H1/H2/H3 |
+| ws, wss | HTTP upgrade on that endpoint |
+| ftp, ftps | control plus a same-loop data endpoint |
+| smtp, smtps, imap, imaps, pop3, pop3s | TCP, STARTTLS via `start_client_tls` |
+| mqtt, mqtts | TCP endpoint |
+| ldap, ldaps | TCP endpoint |
+| dict, gopher, gophers, telnet, rtsp | TCP endpoint |
+| tftp | datagram handler |
+| file | file pipeline on the storage pools |
+| scp, sftp | TCP endpoint, SSH session (foxtrot) on it, SFTP on a channel |
+| smb | TCP endpoint, SMB 3.1.1 session layer (negotiate, NTLMv2 in SPNEGO, keys, AES-GCM) on it |
+| smbs | QUIC stream, the same session layer on it |
+| rtmp, rtmps | not implemented |
 
 `scp` and `sftp` are one handler. foxtrot is an I/O-free SSH engine
 (transport, authentication, channels, SFTP v3) in the same style as
@@ -713,11 +723,12 @@ build a `sockaddr_in6` pass it on, because a link-local address needs it.
 A rate limit (`src/engine/rate.c`) is a pacer: a chunk may go when the bytes
 before it have been earned at the limit since the transfer's first chunk, so the
 transfer is ahead by at most one chunk, and the chunk is made no bigger than
-half a second of the limit. The SFTP pumps ask before they issue a read or fill
-a write; when the answer is to wait, a loop timer calls the pump again, and the
-call is made between `twist_ssh_enter` and `twist_ssh_leave` like any call into
-the session from the loop. Only SFTP asks so far; the command line refuses
-`--limit-rate` for other URLs rather than ignore it.
+half a second of the limit. A connection keeps one for each direction and
+asks before it reads or writes. The SFTP pumps ask before they issue a read or
+fill a write; when the answer is to wait, a loop timer calls the pump again, and
+the call is made between `twist_ssh_enter` and `twist_ssh_leave` like any call
+into the session from the loop. The command line refuses `--limit-rate` for
+TFTP, which sends in lockstep, rather than ignore it.
 
 Quote commands (`-Q`) and the directories of an upload are requests of the
 SFTP client run in sequence: each is sent when the one before has been
@@ -817,7 +828,7 @@ has nothing to do with which poll syscall you use.
 ### Not: Using libuv, libevent's bufferevents, or an async runtime
 
 These libraries want to own the buffer, the callback vocabulary, and often
-a thread pool. That collides with the split you already have: quickstep owns
+a thread pool. That collides with the split twist has: quickstep owns
 the crypto state machine, the protocol handler owns the grammar, and only
 the connection owns the socket buffers.
 
@@ -918,7 +929,8 @@ next time.
 
 Level-triggered. Read interest drops when the handler pauses or the inbound
 buffer hits its ceiling, which is how TCP backpressure reaches the peer.
-Write interest is set only while net_out is non-empty. Edge trigger can wait.
+Write interest is set only while the outbound queue is non-empty. Edge trigger
+can wait.
 
 ### Timers
 
@@ -929,32 +941,31 @@ compaction until cancelled entries are worth sweeping.
 
 ### Cross-thread work
 
-MPSC queue of commands (register, task, with_conn, shutdown) and a waker:
+MPSC queue of commands (a function and its argument) and a waker:
 eventfd on Linux, a pipe on macOS. The loop drains the queue at the top of
 every iteration, which is Hopf's drain_commands before poll.
 
 ### Blocking work
 
 Two legal places:
-1. Name resolution and filesystem reads go to the storage pool
-2. Completion is an execute back onto the owning loop
+1. Reading and parsing key files and `known_hosts`, and the reads and writes of
+   regular files, go to the storage pools
+2. Completion is a command posted back onto the owning loop
 
-DNS queries themselves are UDP sockets on the destination reactor, the way
-Hopf treats the resolver as runtime substrate. getaddrinfo on a reactor
-thread is the bug both codebases are built to avoid.
-
-A transfer client will grow DoH and its own DNS anyway, so an in-tree
-resolver that is just another datagram handler ages better than adopting
-c-ares as architecture. c-ares is a reasonable temporary implementation of
-that same callback, sitting on the storage pool or on the loop's UDP path.
+Name resolution is not blocking work: twist has its own resolver (see DNS
+Strategy), whose queries are datagram and stream endpoints on the loop, the
+way Hopf treats the resolver as runtime substrate. getaddrinfo on a reactor
+thread is the bug both codebases are built to avoid, and twist does not call it.
 
 ### Windows Support
 
-Third poll backend (IOCP, or wepoll's epoll emulation) behind the same
-on_readable / on_writable methods. Nothing above Loop mentions epoll_event.
+Not built. A third poll backend (IOCP, or wepoll's epoll emulation) would go
+behind the same on_readable / on_writable methods. Nothing above Loop mentions
+epoll_event.
 
 ### io_uring Support
 
-Later backend, which is also Hopf's stated direction. The connection and the
-handler stay on the readiness model so quickstep's pull API does not have to
-change when a completion queue shows up underneath.
+io_uring is used on Linux for the reads and writes of regular files (see
+Regular-file Pipeline), not as the poll backend. If it became one, the
+connection and the handler would stay on the readiness model, so quickstep's
+pull API would not have to change when a completion queue shows up underneath.
