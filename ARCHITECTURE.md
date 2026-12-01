@@ -849,12 +849,13 @@ the library does not call epoll itself).
 - **Loop**: Holds the connections, the timer heap, and the command queue. It
   exposes on_readable, on_writable, on_timer(now), and next_timeout. It does
   not start a thread.
-- **Runtime**: One loop, and what transfers keep for each other: the pool, the
-  names, the sessions, the cookie jar, the HSTS and Alt-Svc lists, and a
-  storage pool. The CLI uses one for the URLs of an operation. Hopf's
-  arrangement of N loops on N threads with an accept loop and a dial
-  round-robin was set aside: Twist is a client, and a program that wants
-  threads makes a runtime for each, which share nothing.
+- **Runtime**: One loop, or with `TWIST_RUNTIMEOPT_THREADS` several lanes, and
+  what transfers keep for each other: the pool, the names, the sessions, the
+  cookie jar, the HSTS and Alt-Svc lists, and a storage pool. The CLI uses one
+  for the URLs of an operation. Hopf's accept loop was set aside: Twist is a
+  client, so a lane takes the transfers placed on it (see Thread Model), and a
+  program that wants threads of its own may also make a runtime for each,
+  which share nothing.
 - **Embedded**: The same Loop, without a poller, driven from the application's
   own poll loop, the way nginx or a GUI main loop would drive it.
 
@@ -872,15 +873,29 @@ and runs the loop until the count is zero.
 
 ## Thread Model
 
-- **One thread per runtime**; runtimes share nothing
-- A connection is born on one loop and stays there
-- Another thread holds a handle (reactor index plus token) and can only
-  enqueue a command and write the waker
-- There is no connection migration
-- No shared buffer pool lock
+- **One thread by default.** A runtime has one loop, the application's, and
+  starts no thread. With `TWIST_RUNTIMEOPT_THREADS` of N it has N **lanes**,
+  each a loop with its own pool of idle connections and its own sessions. The
+  first lane is the application's, driven by `twist_runtime_run_once`; each of
+  the others has a thread of its own, started by the first
+  `twist_runtime_start`. An embedded runtime has one lane and refuses the
+  option.
+- A transfer is placed on a lane when it starts and stays there. Transfers
+  that can share a connection (HTTP/2, HTTP/3) go to the lane their origin was
+  put on, and the rest to the least loaded lane.
+- A connection is born on one loop and stays there, and only that lane's
+  thread touches it, its sessions and its pool. There is no connection
+  migration.
+- Another thread can only enqueue a command on the lane's queue and write its
+  waker. The application calls the runtime from one thread; what crosses to
+  another lane is a command, and the first lane runs the done callbacks.
+- What lanes share is the DNS answers, the cookie jar, the HSTS and Alt-Svc
+  lists and the table of origins. Each has a lock held for its own memory only.
+  The pool of idle connections is not shared, so
+  there is no lock on it. Separate runtimes share nothing.
 
-Hopf's comment on BufferPool is the rule: every acquire and release happens
-on the thread that owns the connection.
+Hopf's comment on BufferPool is still the rule for a connection: every acquire
+and release happens on the thread that owns it.
 
 ## C Implementation Shape
 
