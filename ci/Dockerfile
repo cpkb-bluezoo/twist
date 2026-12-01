@@ -8,11 +8,11 @@
 #
 #   docker build --target check -f ci/Dockerfile .
 #
-# To build against other commits of the two libraries than the tips of their
-# main branches, name them:
+# To build against other versions of the two libraries than the releases it
+# names, give a tag, a branch or a commit of each:
 #
 #   docker build --target check -f ci/Dockerfile \
-#     --build-arg QUICKSTEP_REF=<commit> --build-arg FOXTROT_REF=<commit> .
+#     --build-arg QUICKSTEP_REF=<ref> --build-arg FOXTROT_REF=<ref> .
 
 # ---- Build: the libraries twist needs, then twist, with gcc ----------------
 FROM ubuntu:24.04 AS build
@@ -57,13 +57,13 @@ RUN curl -fsSL -o libgcrypt.tar.bz2 \
     && cd .. && rm -rf libgcrypt.tar.bz2 libgcrypt-${LIBGCRYPT_VERSION} \
     && ldconfig
 
-# quickstep (TLS and QUIC) and foxtrot (SSH), from the commit named, which is
-# the tip of main unless the build says otherwise.  The workflow names the
-# commits, so that a change to either one is a change to these layers and the
-# cache does not hand back an old build.  GnuTLS is wanted explicitly: it is
+# quickstep (TLS and QUIC) and foxtrot (SSH), from the ref named, which is the
+# least release configure.ac accepts unless the build says otherwise.  The
+# workflows name the commits of those releases, so that a tag that is moved is
+# a change to these layers and the cache does not hand back an old build.  GnuTLS is wanted explicitly: it is
 # quickstep's certificate checking, which twist cannot do without.
-ARG QUICKSTEP_REF=main
-ARG FOXTROT_REF=main
+ARG QUICKSTEP_REF=v0.0.4
+ARG FOXTROT_REF=v0.0.1
 ENV CC=gcc PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
 RUN mkdir /deps-quickstep && cd /deps-quickstep \
     && git init -q \

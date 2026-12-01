@@ -23,6 +23,11 @@ jobs:
     name: Unit tests (gcc, ${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # The released versions twist is built and tested with: the least that
+      # configure.ac accepts.  Raise them with it.
+      QUICKSTEP_VERSION: v0.0.4
+      FOXTROT_VERSION: v0.0.1
     # libbrotli is optional, so both builds are tested.  With --with-brotli
     # configure fails if it is not found, and the leg cannot pass by not
     # testing br.
@@ -37,17 +42,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # quickstep and foxtrot are built from the tip of their main branches.
-      # The commit is named to the build, so that a change to either is a
-      # change to the layers that build it and the cache does not hand back an
-      # old build, while the layers that build libgpg-error and libgcrypt,
-      # which do not change from one push to the next, come from the cache.
+      # quickstep and foxtrot are built from their released versions, the
+      # least that configure.ac accepts.  The commit the tag names is given to
+      # the build, so that a tag that is moved is a change to the layers that
+      # build it and the cache does not hand back an old build, while the
+      # layers that build libgpg-error and libgcrypt, which do not change from
+      # one push to the next, come from the cache.
       - name: Find the commits of quickstep and foxtrot
         id: deps
         run: |
           set -e
-          for r in quickstep foxtrot; do
-            sha=$(git ls-remote "https://github.com/cpkb-bluezoo/$r.git" refs/heads/main | cut -f1)
+          for pair in quickstep:$QUICKSTEP_VERSION foxtrot:$FOXTROT_VERSION; do
+            r=${pair%%:*}
+            tag=${pair#*:}
+            # An annotated tag names a tag object: the commit is the line
+            # that ends in ^{}.
+            sha=$(git ls-remote "https://github.com/cpkb-bluezoo/$r.git" \
+                    "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f1)
             test -n "$sha"
             echo "$r=$sha" >> "$GITHUB_OUTPUT"
           done

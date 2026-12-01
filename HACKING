@@ -230,7 +230,8 @@ Continuous integration
 with gcc and -Werror, in the "check" stage of ci/Dockerfile.  The integration
 tests (make check-lab) and the fuzzers are not run there.  The Dockerfile builds what twist
 needs and Ubuntu 24.04 does not have (libgcrypt 1.12.4, quickstep and
-foxtrot, the last two from the tip of their main branches), so the same build
+foxtrot, the last two from the releases that configure.ac asks for, 0.0.4
+and 0.0.1), so the same build
 can be had anywhere with docker, with libbrotli and without it:
 
   docker build --target check -f ci/Dockerfile .

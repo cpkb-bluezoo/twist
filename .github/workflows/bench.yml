@@ -36,6 +36,11 @@ jobs:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'benchmark')
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      # The released versions twist is built and tested with: the least that
+      # configure.ac accepts.  Raise them with it.
+      QUICKSTEP_VERSION: v0.0.4
+      FOXTROT_VERSION: v0.0.1
     steps:
       - uses: actions/checkout@v7
 
@@ -43,8 +48,13 @@ jobs:
         id: deps
         run: |
           set -e
-          for r in quickstep foxtrot; do
-            sha=$(git ls-remote "https://github.com/cpkb-bluezoo/$r.git" refs/heads/main | cut -f1)
+          for pair in quickstep:$QUICKSTEP_VERSION foxtrot:$FOXTROT_VERSION; do
+            r=${pair%%:*}
+            tag=${pair#*:}
+            # An annotated tag names a tag object: the commit is the line
+            # that ends in ^{}.
+            sha=$(git ls-remote "https://github.com/cpkb-bluezoo/$r.git" \
+                    "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f1)
             test -n "$sha"
             echo "$r=$sha" >> "$GITHUB_OUTPUT"
           done
