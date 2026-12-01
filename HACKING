@@ -295,10 +295,11 @@ Building
   make
   make check
 
-quickstep and foxtrot must already be installed, so that pkg-config can
-see quickstep.pc and foxtrot.pc.  foxtrot needs libgcrypt 1.12.4 or later
-and configure checks the pkg-config version, the header and the library
-the loader gives a program.  zlib is required.  libbrotli is optional: with it
+quickstep 0.0.4 or later and foxtrot 0.0.1 or later must already be
+installed, so that pkg-config can see quickstep.pc and foxtrot.pc.  foxtrot
+needs libgcrypt 1.12.4 or later and configure checks the pkg-config version,
+the header and the library the loader gives a program.  zlib is required.
+libbrotli is optional: with it
 (libbrotlidec and libbrotlienc, found by pkg-config, HAVE_BROTLI in config.h)
 twist decodes and codes br, and without it br is not a known coding, so the
 default Accept-Encoding is "gzip, deflate".  Both builds are tested: CI builds

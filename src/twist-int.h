@@ -1101,9 +1101,8 @@ void twist_quic_bind (struct twist_connection *conn,
 int twist_tls_register (void);
 int twist_quic_register (void);
 void twist_quic_hold_stream (struct twist_connection *conn);
-/* Withhold the receive credit of one stream: the peer stops on it, and the
-   connection and its other streams go on.  TWIST_ERR_UNSUPPORTED if the QUIC
-   library has no way.  */
+/* Withhold (HOLD nonzero) or give back the receive credit of one stream: the
+   peer stops on it, and the connection and its other streams go on.  */
 int twist_quic_hold_recv (struct twist_connection *conn, uint64_t id, int hold);
 int twist_quic_finish_stream (struct twist_connection *conn);
 
