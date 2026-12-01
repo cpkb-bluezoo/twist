@@ -758,23 +758,6 @@ int twist_connection_send_body (struct twist_connection *conn,
    counts in proportion.  */
 uint64_t twist_connection_body_written (const struct twist_connection *conn);
 
-/* A sink that takes a slice and may pause.  TAKE is given DATA and LEN and
-   returns how many bytes it used; fewer than LEN is a pause, and it calls
-   twist_sink_resume when it can take more.  A handler gives what it has
-   received to twist_sink_feed and returns that count from receive.  The
-   connection holds the tail and presents it again on resume.  HTTP/2 and
-   HTTP/3 pause one stream and do not use this.  */
-struct twist_sink
-{
-  size_t (*take) (void *user, const uint8_t *data, size_t len);
-  void *user;
-  struct twist_endpoint *ep;
-  int paused;
-};
-size_t twist_sink_feed (struct twist_sink *sink, struct twist_endpoint *ep,
-                        const uint8_t *data, size_t len);
-void twist_sink_resume (struct twist_sink *sink);
-
 /* ---- descriptors that can be waited for ----
    A pipe, a socket or a terminal can be polled; a regular file cannot, and
    goes through the file pipeline (twist_fio) instead.  A descriptor that was
@@ -795,7 +778,7 @@ ssize_t twist_fd_read_nowait (int fd, uint8_t *buf, size_t len);
 ssize_t twist_fd_write_nowait (int fd, const uint8_t *data, size_t len);
 
 /* A source: what arrives is given to CHUNK, which returns how many bytes it
-   used.  Fewer than LEN is a pause (as for twist_sink), and the source goes on
+   used.  Fewer than LEN is a pause, and the source goes on
    from twist_fd_source_resume.  END is called once: with TWIST_OK when the
    descriptor reaches its end, and otherwise with why it failed.  */
 struct twist_fd_source;

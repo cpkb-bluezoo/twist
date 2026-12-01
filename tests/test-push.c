@@ -31,7 +31,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* A source that is pushed into, and a sink that can pause.  The far end of
+/* A source that is pushed into.  The far end of
    the connection is a socket pair that the test reads when it chooses.  */
 
 #define CHUNK 4096
@@ -353,76 +353,6 @@ test_body_written (struct twist_loop *loop)
   close (sv[1]);
 }
 
-/* A sink that pauses.  */
-struct snk
-{
-  struct twist_sink sink;
-  size_t got;
-  size_t limit;			/* How much it takes before it pauses.  */
-  int takes;
-  uint8_t data[512];
-};
-
-static size_t
-s_take (void *user, const uint8_t *data, size_t len)
-{
-  struct snk *s = user;
-  size_t n = len;
-
-  s->takes++;
-  if (s->limit != (size_t) -1 && n > s->limit - s->got)
-    n = s->limit - s->got;
-  if (s->got + n <= sizeof s->data)
-    memcpy (s->data + s->got, data, n);
-  s->got += n;
-  return n;
-}
-
-static size_t
-s_receive (struct twist_endpoint *ep, const uint8_t *data, size_t len)
-{
-  struct snk *s = ep->user_data;
-
-  return twist_sink_feed (&s->sink, ep, data, len);
-}
-
-static void
-test_sink (struct twist_loop *loop)
-{
-  struct twist_connection *c;
-  struct twist_endpoint *ep;
-  struct twist_protocol_handler h;
-  struct snk s;
-  uint8_t in[100];
-  size_t i;
-  int ok = 1;
-
-  for (i = 0; i < sizeof in; i++)
-    in[i] = (uint8_t) i;
-  memset (&s, 0, sizeof s);
-  s.sink.take = s_take;
-  s.sink.user = &s;
-  s.limit = 10;
-  memset (&h, 0, sizeof h);
-  h.receive = s_receive;
-  c = twist_connection_new (loop);
-  ep = twist_connection_endpoint (c);
-  ep->user_data = &s;
-  twist_connection_set_handler (c, &h);
-  twist_connection_ingest (c, in, sizeof in);
-  check (s.got == 10, "a sink takes what it can");
-  check (twist_connection_paused (c), "and the read is paused");
-  s.limit = (size_t) -1;
-  twist_sink_resume (&s.sink);
-  check (!twist_connection_paused (c), "resume resumes the read");
-  check (s.got == 100, "and delivers the tail");
-  for (i = 0; i < 100; i++)
-    if (s.data[i] != (uint8_t) i)
-      ok = 0;
-  check (ok, "in order");
-  twist_connection_free (c);
-}
-
 int
 main (void)
 {
@@ -436,7 +366,6 @@ main (void)
   test_one_source (loop);
   test_restart (loop);
   test_body_written (loop);
-  test_sink (loop);
   twist_loop_free (loop);
   return tests_finish ();
 }

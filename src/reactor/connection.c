@@ -525,33 +525,6 @@ twist_connection_source_paused (const struct twist_connection *c)
   return c != NULL && c->src_ops != NULL && c->src_paused;
 }
 
-size_t
-twist_sink_feed (struct twist_sink *sink, struct twist_endpoint *ep,
-                 const uint8_t *data, size_t len)
-{
-  size_t n;
-
-  sink->ep = ep;
-  n = sink->take (sink->user, data, len);
-  if (n > len)
-    n = len;
-  if (n < len)
-    {
-      sink->paused = 1;
-      twist_endpoint_pause_read (ep);
-    }
-  return n;
-}
-
-void
-twist_sink_resume (struct twist_sink *sink)
-{
-  if (sink == NULL || !sink->paused || sink->ep == NULL)
-    return;
-  sink->paused = 0;
-  twist_endpoint_resume_read (sink->ep);
-}
-
 /* The stream is asked for a chunk when less than TWIST_OUT_HIGH is queued.  */
 #define STREAM_CHUNK TWIST_OUT_HIGH
 

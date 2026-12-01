@@ -69,23 +69,14 @@ A connection is a **plaintext pipe** with the following interface:
 
 ```c
 struct twist_endpoint {
-    // Send data
-    int (*send)(struct twist_endpoint *ep, const uint8_t *data, size_t len);
-
-    // Close connection
-    void (*close)(struct twist_endpoint *ep);
-
-    // Flow control
+    struct twist_connection *conn;
+    void *user_data;
+    int  (*send)(struct twist_endpoint *ep, const uint8_t *data, size_t len);
+    void (*close_fn)(struct twist_endpoint *ep);
     void (*pause_read)(struct twist_endpoint *ep);
     void (*resume_read)(struct twist_endpoint *ep);
-
-    // Callbacks
     void (*on_write_ready)(struct twist_endpoint *ep);
-    int (*execute)(struct twist_endpoint *ep, void *task);
-    void (*schedule_timer)(struct twist_endpoint *ep, uint64_t deadline_ms);
-
-    // User data
-    void *user_data;
+    void *write_user;   /* whose on_write_ready it is, if not user_data */
 };
 ```
 
@@ -95,21 +86,26 @@ The protocol handler is a **state machine** that processes bytes:
 
 ```c
 struct twist_protocol_handler {
-    // Connection established
     void (*connected)(struct twist_endpoint *ep);
 
-    // Receive data (compact buffer semantics)
-    // Returns: number of bytes consumed
-    size_t (*receive)(struct twist_endpoint *ep, const uint8_t *data, size_t len);
+    /* Compact buffer semantics: returns the number of bytes consumed. */
+    size_t (*receive)(struct twist_endpoint *ep, const uint8_t *data,
+                      size_t len);
 
-    // Connection closed
     void (*disconnected)(struct twist_endpoint *ep, int error);
 
-    // Security established (TLS handshake complete)
-    void (*security_established)(struct twist_endpoint *ep);
+    /* The TLS handshake is complete; ALPN is the protocol agreed. */
+    void (*security_established)(struct twist_endpoint *ep, const char *alpn,
+                                 size_t alpn_len);
 
-    // Error occurred
     void (*error)(struct twist_endpoint *ep, int error);
+
+    /* The peer will send no more. */
+    void (*read_finished)(struct twist_endpoint *ep);
+
+    /* One datagram, for a connection that is not a byte stream. */
+    void (*datagram)(struct twist_endpoint *ep, const uint8_t *data,
+                     size_t len);
 };
 ```
 
@@ -153,20 +149,10 @@ for each other:
   only if it asks (`TWISTOPT_USE_COOKIES`, `_USE_HSTS`, `_USE_ALTSVC`)
 - a bounded storage pool for blocking work
 
-```c
-struct twist_runtime {
-    struct twist_loop *loop;
-    struct twist_transfer **transfers;  /* started, not yet reported */
-    struct twist_pool *pool;
-    struct twist_dns_cache *dns;
-    struct twist_session *sessions;
-    struct twist_jar *jar;
-    struct twist_hsts *hsts;
-    struct twist_altsvc *altsvc;
-    struct twist_storage *storage;
-    /* The hooks of an embedded runtime */
-};
-```
+The structure is private (`struct twist_runtime`, `src/twist-int.h`). It holds
+the first lane's loop and pool, the lanes, the DNS cache, the stores listed
+above, the two pools for file reads and writes, the hooks of an embedded
+runtime, and the transfers that have been started and not yet reported.
 
 A runtime has one loop, the application's, or with `TWIST_RUNTIMEOPT_THREADS`
 several, each a lane: the loop, its pool of idle connections and its sessions.
@@ -262,9 +248,7 @@ The loop drains the command queue at the top of every iteration.
   given on resume.
 - On HTTP/1 the connection belongs to the transfer, and the read is paused.
 - An HTTP/3 stream is paused the same way, by withholding the QUIC stream's
-  credit (`MAX_STREAM_DATA`) with `gq_conn_stream_hold`, which needs a quickstep
-  that has it. Without it, `twist_http_pause_body` reports
-  `TWIST_ERR_UNSUPPORTED` on HTTP/3.
+  credit (`MAX_STREAM_DATA`) with `gq_conn_stream_hold`.
 - An upload on HTTP/2 or HTTP/3 waits for the stream's send window and for room
   in the connection's queue, and pauses its source while it waits; it never
   pauses the connection's read. On HTTP/2 other requests go on the session
@@ -345,9 +329,9 @@ The loop drains the command queue at the top of every iteration.
   `TWIST_ERR_REWIND`.
 - The connection counts the body bytes the socket has accepted, apart from
   framing and from what is still queued (`twist_connection_body_written`).
-- A **sink** takes a slice and may take less. The connection then pauses the
-  read and presents the tail again on resume. HTTP/2 and HTTP/3 pause a
-  stream, not the connection.
+- A body going the other way is paused when the write callback returns
+  `TWIST_WRITEFUNC_PAUSE`: the transfer holds what was not taken and stops its
+  peer, and HTTP/2 and HTTP/3 pause a stream, not the connection.
 - `twist_connection_stream` is an adapter that pulls from a read callback on
   the loop thread. Until the handlers have moved to push sources, the command
   line keeps its current behaviour.
@@ -406,14 +390,11 @@ quickstep provides:
 
 ## C Implementation Details
 
-### Handler Struct
+### Handler
 
-```c
-struct twist_handler {
-    struct twist_protocol_handler ops;
-    void *user_data;
-};
-```
+A handler is a `struct twist_protocol_handler` (above), given to a connection
+with `twist_connection_set_handler`. Its state is whatever the endpoint's
+`user_data` points to; there is no wrapper structure.
 
 ### Interest Model
 
@@ -424,21 +405,14 @@ struct twist_handler {
 
 ## External Driver Support
 
-An external driver uses the same `Loop` from the application's poller:
-
-```c
-// Application provides:
-void on_readable(int fd, int events);
-void on_writable(int fd, int events);
-void on_timer(uint64_t now);
-
-// Loop registers callbacks:
-twist_loop_watch(loop, fd, TWIST_READABLE, on_readable);
-twist_loop_watch(loop, fd, TWIST_WRITABLE, on_writable);
-```
+An external driver uses the same `Loop` from the application's poller. The
+loop's entry points are `twist_loop_on_readable`, `twist_loop_on_writable`,
+`twist_loop_on_timer` and `twist_loop_next_timeout`; applications reach them
+through the embedded runtime below, not directly.
 
 The embedded runtime (`twist_runtime_new_embedded`) is this model. The watch
-hook is told which descriptors to poll and for what, and the timer hook is told
+hook is told which descriptors to poll and for what (`TWIST_POLL_IN`,
+`TWIST_POLL_OUT`), and the timer hook is told
 how long the application may wait for the next deadline. The application
 answers with `twist_runtime_on_ready` for a descriptor that is ready and
 `twist_runtime_on_timer` when the deadline has passed. A deadline that is due
@@ -912,14 +886,8 @@ on the thread that owns the connection.
 
 ### Handler
 
-```c
-struct twist_handler {
-    struct twist_protocol_handler ops;
-    void *user_data;
-};
-```
-
-Same style as gq_conn_events and gq_tlsconn_events.
+A `struct twist_protocol_handler` with the handler's state in the endpoint's
+`user_data`, in the same style as gq_conn_events and gq_tlsconn_events.
 
 ### Receive
 
