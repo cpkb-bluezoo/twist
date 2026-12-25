@@ -129,6 +129,10 @@ struct twist_smb
   int retrying;			/* It was found closed: begun again.  */
   int refused;			/* The server refused the file; see on_error.  */
   int refusal;			/* And the result of the transfer is this.  */
+  int failing;			/* A failure with the file open that the session
+				   outlives: the file is closed once what is in
+				   flight is answered, and the result is refusal
+				   (see fail_open).  */
   unsigned answers;		/* Responses received.  */
   struct twist_timer *retry;
   char *path;			/* UTF-8, backslashes.  */
@@ -253,6 +257,13 @@ smb_fail (struct twist_smb *x, int err)
 
   if (x->finished || x->retrying)
     return;
+  if (x->failing)
+    {
+      /* It had failed already, and the session was being put in order: the
+         connection going the same way is not a second failure.  */
+      smb_complete (x, x->refusal);
+      return;
+    }
   /* Once everything wanted is written (and, for an upload, the file is
      closed) a failure in the teardown is not the transfer's.  */
   if (x->phase >= (x->put ? X_TREED : X_CLOSE))
@@ -550,12 +561,45 @@ begin_close (struct twist_smb *x)
     smb_fail (x, TWIST_ERR_PROTOCOL);
 }
 
+/* The file is closed when nothing sent for it is still unanswered.  */
+static void
+settle (struct twist_smb *x)
+{
+  if (!x->failing || x->sent_close || x->finished || x->retrying)
+    return;
+  if (outstanding (x) > 0 || x->nwr > 0)
+    return;
+  begin_close (x);
+}
+
+/* A failure once the file is open that says nothing against the session: the
+   server refused a read or a write for the file's own reasons (a lock, a full
+   disk, the end of the file), or what was asked of the file cannot be had of
+   it (a range, a place to resume at).  Nothing more is asked for, the file is
+   closed when what was already asked has been answered (the answers are not
+   given on), and the transfer ends with ERR then, with the session kept as it is
+   after any transfer that has ended.  */
+static void
+fail_open (struct twist_smb *x, int err)
+{
+  if (x->finished || x->retrying || x->failing)
+    return;
+  x->failing = 1;
+  x->refusal = err;
+  /* If the application's sink had stopped the connection's read, what is in
+     flight is still to be answered, and nothing is given to the sink any
+     more: the read goes on without waiting for the application.  */
+  if (x->ep != NULL && !x->quic)
+    twist_endpoint_resume_read (x->ep);
+  settle (x);
+}
+
 /* Everything wanted is written.  */
 static void
 check_complete (struct twist_smb *x)
 {
   if (x->phase == X_READ && x->nslots == 0 && x->next_req >= x->end
-      && x->next_out >= x->end)
+      && x->next_out >= x->end && !x->failing)
     begin_close (x);
 }
 
@@ -564,7 +608,7 @@ pump (struct twist_smb *x)
 {
   unsigned i;
 
-  while (x->phase == X_READ && !x->finished && !x->hold
+  while (x->phase == X_READ && !x->finished && !x->hold && !x->failing
          && !x->transfer->sink_paused)
     {
       struct slot *sl = NULL;
@@ -681,6 +725,8 @@ on_read (void *u, uint32_t len, uint32_t rem)
   struct twist_smb *x = u;
 
   (void) rem;
+  if (x->failing)
+    return TWIST_OK;		/* Answered, and not wanted.  */
   if (x->phase != X_READ || x->cur == NULL
       || len > x->cur->ask - x->cur->got)
     return TWIST_ERR_PROTOCOL;
@@ -693,7 +739,7 @@ on_data (void *u, enum twist_smb_data kind, const uint8_t *p, size_t n)
   struct twist_smb *x = u;
   struct slot *sl = x->cur;
 
-  if (kind != TWIST_SMB_DATA_READ || sl == NULL || x->finished)
+  if (kind != TWIST_SMB_DATA_READ || sl == NULL || x->finished || x->failing)
     return n;
   /* The next bytes of the file go straight out; any others wait for the ones
      before them.  */
@@ -721,6 +767,34 @@ on_data (void *u, enum twist_smb_data kind, const uint8_t *p, size_t n)
   return n;
 }
 
+/* The statuses of a read or a write that are about the file and nothing else:
+   the request was understood and could not be done to the file, and the
+   session is as it was.  */
+static int
+file_status (uint32_t status)
+{
+  switch (status)
+    {
+    case 0xC0000034u:		/* OBJECT_NAME_NOT_FOUND */
+    case 0xC000003Au:		/* OBJECT_PATH_NOT_FOUND */
+    case 0xC000000Fu:		/* NO_SUCH_FILE */
+    case 0xC00000BAu:		/* FILE_IS_A_DIRECTORY */
+    case SMB_STATUS_ACCESS_DENIED:
+    case 0xC0000043u:		/* SHARING_VIOLATION */
+    case SMB_STATUS_END_OF_FILE:
+    case 0xC0000054u:		/* FILE_LOCK_CONFLICT */
+    case 0xC0000055u:		/* LOCK_NOT_GRANTED */
+    case 0xC000007Fu:		/* DISK_FULL */
+    case 0xC0000044u:		/* QUOTA_EXCEEDED */
+    case 0xC0000185u:		/* IO_DEVICE_ERROR */
+    case 0xC000009Cu:		/* DEVICE_DATA_ERROR */
+    case 0xC00000A2u:		/* MEDIA_WRITE_PROTECTED */
+      return 1;
+    default:
+      return 0;
+    }
+}
+
 static int
 on_error (void *u, uint32_t status, unsigned ctx, uint32_t n)
 {
@@ -732,6 +806,14 @@ on_error (void *u, uint32_t status, unsigned ctx, uint32_t n)
   (void) n;
   if (x->finished)
     return TWIST_OK;
+  if (x->failing)
+    {
+      /* Another answer to what was in flight when it failed, or the close
+         refused: the session is not to be trusted with another transfer.  */
+      if (x->phase == X_CLOSE)
+        smb_complete (x, x->refusal);
+      return TWIST_OK;
+    }
   if (x->phase == X_LIST
       && (status == STATUS_NO_MORE_FILES
           || (status == STATUS_NO_SUCH_FILE && x->first_query)))
@@ -787,6 +869,12 @@ on_error (void *u, uint32_t status, unsigned ctx, uint32_t n)
       x->refusal = err;
       return TWIST_OK;
     }
+  if ((x->phase == X_READ || x->phase == X_WRITE) && x->have_file
+      && file_status (status))
+    {
+      fail_open (x, err);
+      return TWIST_OK;
+    }
   smb_complete (x, err);
   return TWIST_OK;
 }
@@ -797,13 +885,15 @@ on_write (void *u, uint32_t count, uint32_t rem)
   struct twist_smb *x = u;
 
   (void) rem;
+  if (x->failing)
+    return TWIST_OK;
   if (x->phase != X_WRITE || x->cur_w < 0)
     return TWIST_ERR_PROTOCOL;
   if (count != x->wr[x->cur_w].len)
     {
       /* A server that writes less than it was sent is not followed.  */
       detail (x, _("the server wrote less than it was sent"));
-      smb_complete (x, TWIST_ERR_PARTIAL);
+      fail_open (x, TWIST_ERR_PARTIAL);
       return TWIST_OK;
     }
   twist_progress_uploaded (x->transfer, count);
@@ -897,7 +987,7 @@ pump_writes (struct twist_smb *x)
   if (x->pumping)
     return;
   x->pumping = 1;
-  while (x->phase == X_WRITE && !x->finished && !x->src_failed)
+  while (x->phase == X_WRITE && !x->finished && !x->src_failed && !x->failing)
     {
       size_t before;
       int eof_before;
@@ -932,7 +1022,9 @@ pump_writes (struct twist_smb *x)
     return;
   if (x->src_failed)
     {
-      smb_complete (x, x->src_failed);
+      /* The application's source failed: the file is closed as it is, and
+         the transfer ends with what the source said.  */
+      fail_open (x, x->src_failed);
       return;
     }
   if (x->phase == X_WRITE && x->src_eof && x->wlen == 0 && x->nwr == 0)
@@ -1228,7 +1320,7 @@ opened (struct twist_smb *x)
   if (resume > 0 && t->range != NULL)
     {
       detail (x, _("a resume and a range cannot be used together"));
-      smb_complete (x, TWIST_ERR_INVAL);
+      fail_open (x, TWIST_ERR_INVAL);
       return;
     }
   if (resume > 0)
@@ -1236,7 +1328,7 @@ opened (struct twist_smb *x)
       if ((uint64_t) resume > x->size)
         {
           detail (x, _("the file is shorter than the offset to resume at"));
-          smb_complete (x, TWIST_ERR_RESUME);
+          fail_open (x, TWIST_ERR_RESUME);
           return;
         }
       x->start = (uint64_t) resume;
@@ -1246,13 +1338,13 @@ opened (struct twist_smb *x)
       if (apply_range (x, t->range) != 0)
         {
           detail (x, _("the range is not FIRST-LAST, FIRST- or -COUNT"));
-          smb_complete (x, TWIST_ERR_RANGE);
+          fail_open (x, TWIST_ERR_RANGE);
           return;
         }
       if (x->start > x->size || (x->start == x->size && x->size > 0))
         {
           detail (x, _("the range starts beyond the end of the file"));
-          smb_complete (x, TWIST_ERR_RANGE);
+          fail_open (x, TWIST_ERR_RANGE);
           return;
         }
     }
@@ -1319,6 +1411,23 @@ on_end (void *u, uint64_t off)
         smb_complete (x, x->refusal);
       return TWIST_OK;
     }
+  if (x->failing && x->phase != X_CLOSE)
+    {
+      /* An answer to a request made before it failed (or the one that
+         failed): it is counted, not used, and when none is left the file is
+         closed.  */
+      if (x->phase == X_READ && sl != NULL)
+        sl->done = 1;
+      if (x->phase == X_WRITE && x->cur_w >= 0)
+        {
+          x->wr[x->cur_w] = x->wr[x->nwr - 1];
+          x->nwr--;
+        }
+      x->cur = NULL;
+      x->cur_w = -1;
+      settle (x);
+      return TWIST_OK;
+    }
   switch (x->phase)
     {
     case X_MKDIR:
@@ -1376,6 +1485,14 @@ on_end (void *u, uint64_t off)
       pump (x);
       break;
     case X_CLOSE:
+      if (x->failing)
+        {
+          /* It failed and the file is closed: the session is fit for another
+             transfer, if it can be kept.  */
+          if (!smb_park (x, x->refusal))
+            smb_complete (x, x->refusal);
+          break;
+        }
       /* Kept for the next URL if it can be; if not, the session ends.  */
       if (!smb_park (x, TWIST_OK))
         send_simple (x, X_TREED);

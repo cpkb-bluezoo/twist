@@ -2538,7 +2538,14 @@ or password, or a session that was idle for two minutes, logs in again, and so
 does @option{--fresh-connect}.  @option{--forbid-reuse} keeps nothing.  A
 transfer that the server refused for its file (it is not there, it is a
 directory, it is not allowed, it is in use) fails, but it has opened nothing,
-and so it keeps its session too; one that fails in any other way does not.  A
+and so it keeps its session too.  So does one that fails with the file open for
+a reason that is about the file: a read or a write the server refuses (a lock,
+a full disk, a quota, a failing device, the end of the file), a write it makes
+in part, a source that fails, or a resume or range the file cannot satisfy.  The
+file is closed first, once what was in flight has been answered, and the
+answers are not given to the program.  One that fails in any other way (a
+status that is not understood, a connection that breaks) does not keep its
+session.  A
 session that is let go says
 goodbye (LOGOFF) first.  If the server closed a kept session an instant before
 it was used, the transfer is made again on a new one, once.  @code{smbs}

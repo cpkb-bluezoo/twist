@@ -32,7 +32,12 @@ Version 0.1 - unreleased
     share is fetched on it (--forbid-reuse and --fresh-connect as for ssh).
     A kept session that the server closed meanwhile is tried once more on a
     new one.  A transfer that the server refused for its file (not there, a
-    directory, not allowed, in use) keeps its session as well
+    directory, not allowed, in use) keeps its session as well, and so does
+    one that fails with the file open for a reason about the file (a read or
+    write the server refuses for a lock, a full disk or the like, a write it
+    makes in part, a source that fails, a resume or range the file cannot
+    satisfy): the file is closed, after what was in flight is answered, and the
+    next URL uses the session
 
   * sftp and scp: -Q takes the statvfs command (the server's numbers to the
     header output), and scp URLs take -Q commands and --ftp-create-dirs, as

@@ -50,7 +50,10 @@ struct scen
   int short_reads;		/* Answer half of what is asked.  */
   int reorder;			/* Answer the reads that are waiting backwards.  */
   uint32_t create_status;	/* An error for the CREATE.  */
-  const char *fail_name;	/* ... of a file with this in its name only.  */
+  uint32_t read_status;		/* An error for the READs of that file ...  */
+  unsigned read_fail_nth;	/* ... for the nth of them only; 0 for all.  */
+  const char *fail_name;	/* ... of a file with this in its name only.
+				   (The write errors too, when it is set.)  */
   uint32_t size;
   struct srv_opts o;
 };
@@ -73,6 +76,8 @@ struct tx
   size_t piece;
   int pause_once, paused_seen;
   unsigned reads, reads_while_paused;
+  int hit;			/* The file opened has fail_name in its name.  */
+  unsigned file_reads;		/* READs since it was opened.  */
   char cmds[256];
   char name[64];
   int saw_domain;
@@ -332,6 +337,8 @@ handle (struct tx *z, const uint8_t *f, size_t n)
             if (disp == 3 || disp == 5)
               eof = z->store_len;
           }
+        z->hit = z->sc.fail_name != NULL && strstr (name, z->sc.fail_name) != NULL;
+        z->file_reads = 0;
         if (z->sc.create_status != 0
             && (z->sc.fail_name == NULL || strstr (name, z->sc.fail_name)))
           {
@@ -431,7 +438,7 @@ handle (struct tx *z, const uint8_t *f, size_t n)
         z->writes++;
         if (len > z->max_write_len)
           z->max_write_len = len;
-        if (z->sc.write_status != 0)
+        if (z->sc.write_status != 0 && (z->sc.fail_name == NULL || z->hit))
           {
             body_error (&r, 9, z->sc.write_status, id);
             srv_seal (&z->srv, &r);
@@ -446,7 +453,8 @@ handle (struct tx *z, const uint8_t *f, size_t n)
         header (&r, 9, 0, 0, id, SESSION_ID, 5);
         p16 (&r, 17);
         p16 (&r, 0);
-        p32 (&r, z->sc.short_write ? len - 1 : len);
+        p32 (&r, z->sc.short_write && (z->sc.fail_name == NULL || z->hit)
+                 ? len - 1 : len);
         p32 (&r, 0);
         p16 (&r, 0);
         p16 (&r, 0);
@@ -458,6 +466,14 @@ handle (struct tx *z, const uint8_t *f, size_t n)
       z->reads++;
       if (z->paused_seen && z->t->sink_paused)
         z->reads_while_paused++;
+      z->file_reads++;
+      if (z->sc.read_status != 0 && z->hit
+          && (z->sc.read_fail_nth == 0 || z->file_reads == z->sc.read_fail_nth))
+        {
+          body_error (&r, 8, z->sc.read_status, id);
+          srv_seal (&z->srv, &r);
+          return;
+        }
       if (z->sc.reorder && z->nheld < 64)
         {
           z->held[z->nheld] = malloc (plain.n);
@@ -1121,6 +1137,8 @@ test_put_failures (void)
   serve (z);
   check (z->t->done && z->t->result == TWIST_ERR_ABORTED,
          "smb: a source that fails fails the transfer");
+  check (strchr (z->cmds, 'C') != NULL,
+         "smb: and the file it was writing is closed first");
   finish (z);
   z = begin_put ("smb://server.example/share/dir/", sc, data, 1000);
   launch (z);
@@ -1683,16 +1701,22 @@ rs_get (struct twist_runtime *runtime, struct twist_transfer *t,
 }
 
 static int
-rs_is_file (void)
+rs_is_file_of (size_t n)
 {
   size_t i;
 
-  if (rs_got_len != RS_SIZE)
+  if (rs_got_len != n)
     return 0;
-  for (i = 0; i < RS_SIZE; i++)
+  for (i = 0; i < n; i++)
     if (rs_got[i] != file_byte (i))
       return 0;
   return 1;
+}
+
+static int
+rs_is_file (void)
+{
+  return rs_is_file_of (RS_SIZE);
 }
 
 static struct scen
@@ -1926,6 +1950,142 @@ reuse_after_refusal (uint32_t status, int kept)
   twist_smb_set_test_rnd (NULL);
 }
 
+/* A failure once the file is open leaves the session as fit for another
+   transfer as a refusal of the file does, when the server's answer says what
+   happened to the file and nothing else: the file is closed once whatever is in
+   flight has been answered (and what was answered is not given to the
+   application), and the session is kept.  WANT is the transfer's result;
+   WANT_GOT, unless it is (size_t) -1, the bytes the application was given.  */
+static void
+open_failure_case (const char *what, struct scen sc,
+                   void (*setup) (struct twist_transfer *), const char *path,
+                   int want, size_t want_got, int kept)
+{
+  struct rsrv rs;
+  struct twist_runtime *runtime;
+  struct twist_transfer *t, *u;
+  char msg[200];
+  const char *log;
+
+  rs_calls = 0;
+  twist_smb_set_test_rnd (&rs_rnd);
+  sc.fail_name = "gone";
+  check (rs_start (&rs, sc) == 0, "server");
+  runtime = twist_runtime_new ();
+  t = rs_transfer ("user", "Password");
+  if (setup != NULL)
+    setup (t);
+  snprintf (msg, sizeof msg, "%s: it fails as it should", what);
+  check (rs_get (runtime, t, &rs, path) == want, msg);
+  if (want_got != (size_t) -1)
+    {
+      snprintf (msg, sizeof msg, "%s: the application is given %zu bytes (%zu)",
+                what, want_got, rs_got_len);
+      check (rs_got_len == want_got, msg);
+    }
+  snprintf (msg, sizeof msg, "%s: the session %s", what,
+            kept ? "is kept" : "is not kept");
+  check (twist_pool_count (runtime->pool) == (kept ? 1 : 0), msg);
+  if (kept)
+    {
+      log = rs_log (&rs);
+      snprintf (msg, sizeof msg, "%s: the file is closed (%s)", what, log);
+      check (log[0] != 0 && log[strlen (log) - 1] == 'C', msg);
+    }
+  u = rs_transfer ("user", "Password");
+  snprintf (msg, sizeof msg, "%s: the next one %s", what,
+            kept ? "uses the session" : "logs in again and works");
+  check (rs_get (runtime, u, &rs, "/share/there.bin") == TWIST_OK
+         && rs_is_file_of (sc.size) && rs_accepted (&rs) == (kept ? 1 : 2), msg);
+  twist_transfer_free (u);
+  twist_transfer_free (t);
+  twist_runtime_free (runtime);
+  rs_stop (&rs);
+  twist_smb_set_test_rnd (NULL);
+}
+
+static void
+su_resume_past (struct twist_transfer *t)
+{
+  twist_transfer_setopt (t, TWISTOPT_RESUME_FROM, (long long) (RS_SIZE + 1));
+}
+
+static void
+su_range_beyond (struct twist_transfer *t)
+{
+  twist_transfer_setopt (t, TWISTOPT_RANGE, "200000-");
+}
+
+static void
+su_resume_range (struct twist_transfer *t)
+{
+  twist_transfer_setopt (t, TWISTOPT_RESUME_FROM, (long long) 5);
+  twist_transfer_setopt (t, TWISTOPT_RANGE, "1-2");
+}
+
+static void
+su_upload (struct twist_transfer *t)
+{
+  static char body[] = "uploaded";
+
+  twist_transfer_setopt (t, TWISTOPT_POSTFIELDS, body);
+  twist_transfer_setopt (t, TWISTOPT_POSTFIELDSIZE, (long) (sizeof body - 1));
+}
+
+static void
+test_reuse_after_open_failure (void)
+{
+  struct scen sc;
+  static const struct { uint32_t status; int want; int kept; } reads[] = {
+    { 0xC0000022u, TWIST_ERR_FILE, 1 },		/* ACCESS_DENIED */
+    { 0xC0000054u, TWIST_ERR_PROTOCOL, 1 },	/* FILE_LOCK_CONFLICT */
+    { 0xC0000185u, TWIST_ERR_PROTOCOL, 1 },	/* IO_DEVICE_ERROR */
+    { 0xC0000011u, TWIST_ERR_PARTIAL, 1 },	/* END_OF_FILE */
+    { 0xC0000001u, TWIST_ERR_PROTOCOL, 0 },	/* UNSUCCESSFUL: not understood */
+  };
+  size_t i;
+  char what[96];
+
+  /* A download whose reads the server refuses: four are in flight at once (the
+     smallest the session takes is 4 KiB, of 16), every one refused.  */
+  for (i = 0; i < sizeof reads / sizeof reads[0]; i++)
+    {
+      sc = rs_scen ();
+      sc.size = 4 * 4096;
+      sc.o.max_read = 4096;
+      sc.read_status = reads[i].status;
+      snprintf (what, sizeof what, "a read refused 0x%08x", (unsigned) reads[i].status);
+      open_failure_case (what, sc, NULL, "/share/gone.bin", reads[i].want, 0,
+                         reads[i].kept);
+    }
+  /* The second is refused: the first was answered and given on, and the third
+     and fourth (answered with data) are not.  */
+  sc = rs_scen ();
+  sc.size = 4 * 4096;
+  sc.o.max_read = 4096;
+  sc.read_status = 0xC0000022u;
+  sc.read_fail_nth = 2;
+  open_failure_case ("the second of four reads refused", sc, NULL,
+                     "/share/gone.bin", TWIST_ERR_FILE, 4096, 1);
+  /* An upload the server cannot take (a full disk), and one it takes in part.  */
+  sc = rs_scen ();
+  sc.write_status = 0xC000007Fu;
+  open_failure_case ("a full disk", sc, su_upload, "/share/gone.txt",
+                     TWIST_ERR_FILE, (size_t) -1, 1);
+  sc = rs_scen ();
+  sc.short_write = 1;
+  open_failure_case ("a short write", sc, su_upload, "/share/gone.txt",
+                     TWIST_ERR_PARTIAL, (size_t) -1, 1);
+  /* What the application asked for cannot be had of the file.  */
+  sc = rs_scen ();
+  open_failure_case ("a resume past the end", sc, su_resume_past,
+                     "/share/a.bin", TWIST_ERR_RESUME, 0, 1);
+  open_failure_case ("a range beyond the end", sc, su_range_beyond,
+                     "/share/a.bin", TWIST_ERR_RANGE, 0, 1);
+  open_failure_case ("a resume and a range", sc, su_resume_range,
+                     "/share/a.bin", TWIST_ERR_INVAL, 0, 1);
+}
+
 static void
 test_reuse_after_refusal (void)
 {
@@ -1959,5 +2119,6 @@ main (void)
   LOOPBACK (test_reuse_hung_up ());
   LOOPBACK (test_reuse_closed_as_taken ());
   LOOPBACK (test_reuse_after_refusal ());
+  LOOPBACK (test_reuse_after_open_failure ());
   return tests_finish ();
 }

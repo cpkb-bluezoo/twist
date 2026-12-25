@@ -100,13 +100,13 @@ DNS (src/dns, RFC 8305)
 
 SMB and SMBS (src/smb)
 
-  - A session is kept after a transfer that ended well, or that the server
-    refused for its file when it was opened.  One that failed after the file
-    was open (a bad range, a read or write that failed) logs in again for the
-    next URL, though a CLOSE would often leave a session that would do.  A
-    session is the share's, so a URL for another share of the same server logs
-    in again; a second tree connect on the session could serve it.  smbs
-    sessions are not kept.
+  - A session is kept after a transfer that ended well, one that the server
+    refused for its file, and one that failed with the file open for a reason
+    about the file (a lock, a full disk, a range, a resume offset).  One that
+    failed in any other way (a status the handler does not know, a broken
+    connection) logs in again for the next URL.  A session is the share's, so a
+    URL for another share of the same server logs in again; a second tree
+    connect on the session could serve it.  smbs sessions are not kept.
   - smbs: how the messages map onto the QUIC stream (one bidirectional stream,
     the four-byte header kept) is assumed, not checked against MS-SMB2 or a
     server that speaks SMB over QUIC.  SMB2_TRANSPORT_CAPABILITIES, which lets a
