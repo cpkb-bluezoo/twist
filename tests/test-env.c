@@ -581,9 +581,9 @@ main (void)
 {
   test_keylog_writer ();
   test_trust ();
-  test_gso ();
-  test_qlog ();
-  test_quic_server_name ();
+  LOOPBACK (test_gso ());
+  LOOPBACK (test_qlog ());
+  LOOPBACK (test_quic_server_name ());
   test_quic_stream_action ();
   test_privileged_environment ();
   return tests_finish ();

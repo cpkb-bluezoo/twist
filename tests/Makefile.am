@@ -3,8 +3,9 @@
 ## This file is part of twist.
 ##
 ## In-process unit tests, one program per subsystem.  These are the only
-## tests 'make check' runs.  Peers on the network live in ../integration
-## and are started with 'make check-integration'.
+## tests 'make check' runs, and they open no socket.  The few that need one
+## on the loopback run under 'make check-loopback'.  Peers on the network live
+## in ../integration and are started with 'make check-integration'.
 
 AM_CPPFLAGS = -I$(top_srcdir)/include -I$(top_srcdir)/src $(QUICKSTEP_CFLAGS) \
 	$(FOXTROT_CFLAGS)
@@ -27,6 +28,20 @@ PROGRAM_TESTS = test-reactor test-engine test-http test-auth test-asn1 test-ntlm
 ## The tool itself, on local files.
 SCRIPT_TESTS = cli-glob.sh cli-vars.sh cli-progress.sh cli-misc.sh cli-parallel.sh cli-output.sh cli-negate.sh cli-fdio.sh
 TESTS = $(PROGRAM_TESTS) $(SCRIPT_TESTS)
+
+## 'make check' does no I/O of its own, not even on the loopback.  The parts of
+## these that need a socket (a server on a thread, a datagram endpoint, a
+## python server for the tool) are skipped in it, and run by
+## 'make check-loopback', which sets TWIST_TEST_LOOPBACK.  A test that opens a
+## socket without that is refused one (check.c), so it fails, and is not
+## missed.
+LOOPBACK_TESTS = test-engine test-env test-origin test-pause test-progress \
+	test-race test-resolve test-runtime-threads test-smb-xfer test-ssh \
+	test-telnet test-upload cli-parallel.sh cli-fdio.sh
+
+.PHONY: check-loopback
+check-loopback:
+	$(MAKE) $(AM_MAKEFLAGS) check TESTS="$(LOOPBACK_TESTS)" TWIST_TEST_LOOPBACK=1
 check_PROGRAMS = $(PROGRAM_TESTS)
 EXTRA_DIST = smbsrv.h cli-glob.sh cli-vars.sh cli-progress.sh cli-misc.sh cli-parallel.sh cli-output.sh cli-negate.sh cli-fdio.sh
 

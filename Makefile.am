@@ -31,9 +31,13 @@ EXTRA_DIST = HACKING ARCHITECTURE.md TODO build-aux/config.rpath \
   bench/README bench/bench.py bench/nginx.conf.in bench/rusage.c bench/run.sh
 
 ## integration/ is distributed but not built by 'make check'.
-.PHONY: check-integration check-lab check-fuzz
+.PHONY: check-integration check-loopback check-lab check-fuzz
 check-integration:
 	cd integration && $(MAKE) $(AM_MAKEFLAGS) check
+
+## The unit tests that need a socket on the loopback; 'make check' skips them.
+check-loopback:
+	cd tests && $(MAKE) $(AM_MAKEFLAGS) check-loopback
 
 ## The same tests in a podman container with every peer installed and no
 ## network; a skip is a failure there.  See HACKING.

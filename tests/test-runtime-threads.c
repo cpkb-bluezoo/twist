@@ -892,25 +892,25 @@ int
 main (void)
 {
   announce ("test_setopt");
-  test_setopt ();
+  LOOPBACK (test_setopt ());
   announce ("test_all_done");
-  test_all_done ();
+  LOOPBACK (test_all_done ());
   announce ("test_h1_spread");
-  test_h1_spread ();
+  LOOPBACK (test_h1_spread ());
   announce ("test_h2_pinned");
-  test_h2_pinned ();
+  LOOPBACK (test_h2_pinned ());
   announce ("test_cap_global");
-  test_cap_global ();
+  LOOPBACK (test_cap_global ());
   announce ("test_cap_idle");
-  test_cap_idle ();
+  LOOPBACK (test_cap_idle ());
   announce ("test_cancel_parked");
-  test_cancel_parked ();
+  LOOPBACK (test_cancel_parked ());
   announce ("test_cancel");
-  test_cancel ();
+  LOOPBACK (test_cancel ());
   announce ("test_cancel_waiting");
-  test_cancel_waiting ();
+  LOOPBACK (test_cancel_waiting ());
   announce ("test_free_running");
-  test_free_running ();
+  LOOPBACK (test_free_running ());
   announce ("test_place_entries");
   test_place_entries ();
   announce ("test_stores");

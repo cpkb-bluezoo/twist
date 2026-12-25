@@ -797,7 +797,7 @@ main (void)
   test_unknown_size ();
   test_upload ();
   test_upload_follows_socket ();
-  test_post_follows_socket ();
+  LOOPBACK (test_post_follows_socket ());
   test_percent ();
   test_huge_sizes ();
   test_current_speed ();

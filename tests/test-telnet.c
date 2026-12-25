@@ -1165,13 +1165,13 @@ main (void)
   test_option_errors ();
   test_closed ();
   test_write_refused ();
-  test_live_text ();
-  test_live_read_callback ();
-  test_live_pipe ();
-  test_live_unpollable ();
-  test_live_input_descriptor ();
-  test_live_backpressure ();
-  test_live_input_stops ();
-  test_live_failures ();
+  LOOPBACK (test_live_text ());
+  LOOPBACK (test_live_read_callback ());
+  LOOPBACK (test_live_pipe ());
+  LOOPBACK (test_live_unpollable ());
+  LOOPBACK (test_live_input_descriptor ());
+  LOOPBACK (test_live_backpressure ());
+  LOOPBACK (test_live_input_stops ());
+  LOOPBACK (test_live_failures ());
   return tests_finish ();
 }

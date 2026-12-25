@@ -24,6 +24,7 @@
 TWIST=${TWIST:-../src/twist}
 [ -x "$TWIST" ] || { echo "cli-fdio: twist is not built ($TWIST); skipping" >&2; exit 77; }
 command -v python3 >/dev/null 2>&1 || { echo "cli-fdio: no python; skipping" >&2; exit 77; }
+[ -n "$TWIST_TEST_LOOPBACK" ] || { echo "cli-fdio: needs the loopback (make check-loopback); skipping" >&2; exit 77; }
 TWIST=$(cd "$(dirname "$TWIST")" && pwd)/$(basename "$TWIST")
 
 tmp=${TMPDIR:-/tmp}

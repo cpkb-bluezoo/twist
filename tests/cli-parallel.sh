@@ -244,7 +244,8 @@ check "$(is "$st" 0)" "--no-parallel is serial again: the last transfer's status
 # --parallel-max-host: with a server of python's that keeps connections open
 # and notes how many are open at once, six URLs at once make several
 # connections, and with a limit of one never more than one at a request.
-if command -v python3 >/dev/null 2>&1; then
+# That is a server on the loopback, so only 'make check-loopback' runs it.
+if [ -n "$TWIST_TEST_LOOPBACK" ] && command -v python3 >/dev/null 2>&1; then
   cat > "$work/srv.py" <<'PY'
 import socketserver, http.server, sys, threading
 

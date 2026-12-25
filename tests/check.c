@@ -23,10 +23,56 @@
 #include "check.h"
 #include "twist-int.h"
 
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
 #include <time.h>
+#include <unistd.h>
 
 int failed;
+
+/* ---- no sockets in the unit tests ---- */
+
+static int loopback_skipped;
+
+int
+check_loopback (void)
+{
+  if (getenv ("TWIST_TEST_LOOPBACK") != NULL)
+    return 1;
+  loopback_skipped++;
+  return 0;
+}
+
+int
+check_loopback_program (void)
+{
+  if (getenv ("TWIST_TEST_LOOPBACK") != NULL)
+    return 1;
+  fputs ("skipped: it needs the loopback (make check-loopback)\n", stderr);
+  return 0;
+}
+
+/* This is the socket that every call from the test and from libtwist finds
+   first.  Where the loopback is not allowed a socket of the network, or a
+   unix one, is refused and said so; the real call is made as the system call,
+   so that nothing else has to be found.  */
+int
+socket (int domain, int type, int protocol)
+{
+  if ((domain == AF_INET || domain == AF_INET6 || domain == AF_UNIX)
+      && getenv ("TWIST_TEST_LOOPBACK") == NULL)
+    {
+      fputs ("FAIL a unit test opened a socket: it needs LOOPBACK () "
+             "(tests/check.h)\n", stderr);
+      failed = 1;
+      errno = EACCES;
+      return -1;
+    }
+  return (int) syscall (SYS_socket, domain, type, protocol);
+}
 
 /* quickstep and foxtrot start no cryptography of their own, and fail with
    NOT_STARTED until it is, so a program does that once, before it has a thread
@@ -121,6 +167,9 @@ check_perform (struct twist_transfer *transfer)
 int
 tests_finish (void)
 {
+  if (loopback_skipped > 0)
+    fprintf (stderr, "%d tests skipped: they need the loopback "
+             "(make check-loopback)\n", loopback_skipped);
   if (failed)
     {
       fprintf (stderr, "unit tests failed\n");

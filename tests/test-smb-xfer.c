@@ -1935,11 +1935,11 @@ main (void)
   test_listing ();
   test_listing_pause ();
   test_quic ();
-  test_reuse_basic ();
-  test_reuse_terms ();
-  test_reuse_kinds ();
-  test_reuse_hung_up ();
-  test_reuse_closed_as_taken ();
-  test_reuse_after_missing ();
+  LOOPBACK (test_reuse_basic ());
+  LOOPBACK (test_reuse_terms ());
+  LOOPBACK (test_reuse_kinds ());
+  LOOPBACK (test_reuse_hung_up ());
+  LOOPBACK (test_reuse_closed_as_taken ());
+  LOOPBACK (test_reuse_after_missing ());
   return tests_finish ();
 }

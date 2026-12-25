@@ -169,7 +169,8 @@ warning is genuinely unavoidable, add a narrow, commented suppression.
 Testing
 -------
 
-  make check              # unit tests
+  make check              # unit tests, no sockets
+  make check-loopback     # the unit tests that need a socket on the loopback
   make check-integration  # peers on the network, with what the host has
   make check-lab          # the same, in a podman container
   make distcheck          # before every release
@@ -178,9 +179,15 @@ make check runs the programs in tests/, one per subsystem.  It is for CI and
 it is the unit tests: a test feeds a handler or a state machine bytes and reads
 what it sends, through mocks, with a virtual clock, and does no I/O of its own,
 not even on loopback.  Anything that needs a peer to answer goes in
-integration/.  integration/ is not a subdirectory of 'make check'.  (The unit
-tests do not all keep to this yet: see "Tests" in TODO for those that still
-open a loopback socket.)
+integration/.  integration/ is not a subdirectory of 'make check'.
+
+A test that has to have a socket (a server on a thread of its own, a datagram
+endpoint, a unix socket) is wrapped in LOOPBACK (...) from tests/check.h, and
+its program is named in LOOPBACK_TESTS in tests/Makefile.am.  'make check'
+skips it and says how many it skipped; 'make check-loopback' runs it, and CI
+runs both.  tests/check.c refuses a socket of the network or a unix one in a
+run without TWIST_TEST_LOOPBACK, so that a new test which opens one fails and
+does not slip into 'make check'.  socketpair and pipes are not refused.
 
 Integration tests run against real peers (python, node, nghttpx, OpenSSH,
 vsftpd, Samba) and are never run automatically.  They skip with exit 77 when a peer is

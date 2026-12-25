@@ -553,6 +553,7 @@ test_protocol (const char *name, const char *before, const char *after,
 int
 main (void)
 {
+  REQUIRE_LOOPBACK ();
   signal (SIGPIPE, SIG_IGN);
   if (twist_global_init () != TWIST_OK)
     return 1;

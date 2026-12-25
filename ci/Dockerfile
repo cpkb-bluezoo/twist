@@ -103,11 +103,14 @@ RUN ./bootstrap \
 
 # ---- Check: the unit tests --------------------------------------------------
 # "docker build --target check" runs them; a failing test fails the build.
-# "make check" is the unit tests of tests/, in-process and with no peer on the
-# network.  The integration tests (make check-integration) and the fuzzers
-# (make check-fuzz) are not run here.
+# "make check" is the unit tests of tests/, in-process and with no socket.
+# "make check-loopback" is the part of them that needs one (a server on a thread
+# of the test, on the loopback of the container).  The integration tests (make
+# check-integration) and the fuzzers (make check-fuzz) are not run here.
 FROM build AS check
 RUN make check -j"$(nproc)" CFLAGS="-g -O2 -Werror" \
+    || (cat tests/test-suite.log; exit 1)
+RUN make check-loopback -j"$(nproc)" CFLAGS="-g -O2 -Werror" \
     || (cat tests/test-suite.log; exit 1)
 
 # ---- Integration: the lab ---------------------------------------------------

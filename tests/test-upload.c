@@ -1221,16 +1221,16 @@ main (void)
   test_detach ();
   test_read_pause ();
   test_push_api ();
-  test_http_length ();
-  test_http_chunked ();
-  test_http_stall ();
-  test_http_short ();
-  test_http_readfd ();
-  test_push_threads ();
+  LOOPBACK (test_http_length ());
+  LOOPBACK (test_http_chunked ());
+  LOOPBACK (test_http_stall ());
+  LOOPBACK (test_http_short ());
+  LOOPBACK (test_http_readfd ());
+  LOOPBACK (test_push_threads ());
   test_mime_pause ();
-  test_form_known_length ();
-  test_form_pipe_part ();
-  test_form_header_injection ();
-  test_form_escape ();
+  LOOPBACK (test_form_known_length ());
+  LOOPBACK (test_form_pipe_part ());
+  LOOPBACK (test_form_header_injection ());
+  LOOPBACK (test_form_escape ());
   return tests_finish ();
 }

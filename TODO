@@ -133,13 +133,13 @@ Tests
     fuzzed server session; the Set-Cookie/HSTS persistence; and the file
     scheme.  A fuzzer of a whole transfer, with a scripted peer on a
     socketpair, would reach the connection and handler glue.
-  - The unit tests are meant to do no I/O, not even loopback.  These still
-    open sockets of their own: test-env (a UDP socket), test-resolve (a fake
-    nameserver on UDP), test-race, test-origin and test-runtime-threads
-    (listening TCP servers on threads), and test-telnet.  Each should be
-    driven through a mock endpoint (as test-reactor does with socketpair, which
-    is still a kernel object, so a pure in-memory transport would be better) or
-    move to integration/.  cli-parallel.sh also runs servers.
+  - 'make check' opens no socket; the tests that need one run under 'make
+    check-loopback' (HACKING).  That is 12 programs and two scripts, of which
+    test-resolve, test-pause and test-origin are nearly all servers on the
+    loopback.  They would be unit tests, and so run in 'make check', if the
+    reactor took an endpoint that is not a file descriptor (an in-memory pair
+    that a test feeds and reads), so that the server side of each could be a
+    function and not a thread; a socketpair would be a kernel object still.
 
 Runtime
 

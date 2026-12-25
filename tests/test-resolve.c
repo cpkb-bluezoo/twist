@@ -983,7 +983,10 @@ int
 main (void)
 {
   struct fake_ns ns;
-  struct twist_loop *loop = twist_loop_new (0);
+  struct twist_loop *loop;
+
+  REQUIRE_LOOPBACK ();
+  loop = twist_loop_new (0);
 
   if (loop == NULL || ns_start (&ns) != 0)
     {

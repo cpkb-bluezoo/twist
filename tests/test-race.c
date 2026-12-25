@@ -462,14 +462,14 @@ main (void)
   if (loop == NULL)
     return 77;
   twist_dns_set_hosts_file ("/nonexistent/twist-hosts");
-  test_plain (loop);
-  test_refused_first (loop);
-  test_hang_first (loop);
-  test_late (loop);
-  test_all_fail (loop);
+  LOOPBACK (test_plain (loop));
+  LOOPBACK (test_refused_first (loop));
+  LOOPBACK (test_hang_first (loop));
+  LOOPBACK (test_late (loop));
+  LOOPBACK (test_all_fail (loop));
   test_timeout (loop);
-  test_preference (loop);
-  test_dial (loop);
+  LOOPBACK (test_preference (loop));
+  LOOPBACK (test_dial (loop));
   twist_dns_set_hosts_file (NULL);
   twist_loop_free (loop);
   return tests_finish ();
