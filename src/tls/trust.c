@@ -37,6 +37,25 @@
    what to do with the secrets of the connections, for TLS (tls.c) and QUIC
    (quic.c) alike.  */
 
+/* The most a file of authorities may be: a bundle of every root is a few
+   hundred kilobytes.  */
+#define CA_FILE_MAX (8u * 1024u * 1024u)
+
+/* Add the certificates of the PEM file PATH to TRUST.  GQ_OK if it held any.  */
+static int
+add_file (gq_trust *trust, const char *path)
+{
+  char *pem = NULL;
+  size_t len = 0;
+  int rc;
+
+  if (twist_read_file (path, CA_FILE_MAX, &pem, &len) != TWIST_OK)
+    return GQ_ERR_INVAL;
+  rc = gq_trust_add_pem (trust, pem, len);
+  free (pem);
+  return rc;
+}
+
 /* A file of a directory of authorities: the name ends in .pem, .crt or .cer,
    or is the hash that OpenSSL's c_rehash makes, eight hex digits, a dot and a
    number.  */
@@ -88,7 +107,7 @@ add_dir (gq_trust *trust, const char *dir)
       path[dl] = '/';
       memcpy (path + dl + 1, e->d_name, nl + 1);
       if (stat (path, &st) == 0 && S_ISREG (st.st_mode)
-          && gq_trust_add_pem_file (trust, path) == GQ_OK)
+          && add_file (trust, path) == GQ_OK)
         added++;
       free (path);
     }
@@ -136,7 +155,7 @@ twist_trust_load (gq_trust *trust, const char *cafile, const char *capath,
         rc = TWIST_ERR_TLS;
       return rc;
     }
-  if (cafile != NULL && gq_trust_add_pem_file (trust, cafile) != GQ_OK && must)
+  if (cafile != NULL && add_file (trust, cafile) != GQ_OK && must)
     rc = TWIST_ERR_TLS;
   if (capath != NULL && add_dir (trust, capath) < 0 && must)
     rc = TWIST_ERR_TLS;
@@ -156,15 +175,17 @@ twist_verify_accept (void *user, const gq_slice *chain, size_t n,
 
 int
 twist_verify_chain_names (const struct gq_trust *trust, const gq_slice *chain,
-                          size_t n, const char *name, const char *also)
+                          size_t n, const char *name, const char *also,
+                          uint64_t now_s)
 {
   enum gq_cert_error why;
 
   if (trust == NULL || chain == NULL || n == 0)
     return -1;
-  if (gq_trust_verify_chain (trust, chain, n, name, &why) != GQ_OK)
+  if (gq_trust_verify_chain (trust, chain, n, name, now_s, &why) != GQ_OK)
     return -1;
-  if (also != NULL && gq_trust_verify_chain (trust, chain, n, also, &why) != GQ_OK)
+  if (also != NULL
+      && gq_trust_verify_chain (trust, chain, n, also, now_s, &why) != GQ_OK)
     return -1;
   return 0;
 }

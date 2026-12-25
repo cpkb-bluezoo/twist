@@ -936,6 +936,12 @@ twist_connection_endpoint (struct twist_connection *c)
   return &c->ep;
 }
 
+struct twist_loop *
+twist_connection_loop (struct twist_connection *c)
+{
+  return c->loop;
+}
+
 void
 twist_connection_set_handler (struct twist_connection *c,
                               const struct twist_protocol_handler *h)

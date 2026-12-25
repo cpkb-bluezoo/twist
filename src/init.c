@@ -23,6 +23,7 @@
 #include "twist-int.h"
 
 #include <foxtrot/crypto.h>
+#include <quickstep/crypto.h>
 
 static int inited;
 
@@ -34,10 +35,15 @@ twist_global_init (void)
   if (inited)
     return TWIST_OK;
   twist_i18n_init ();
-  /* libgcrypt must be initialised before the storage pool starts threads.
-     Only SSH needs it, and foxtrot refuses a libgcrypt that is too old, so
-     a failure here is not fatal: the SSH schemes report it when used.  */
-  (void) gf_crypto_init ();
+  /* The cryptography is started here, once, before the storage pool starts
+     threads: quickstep and foxtrot start nothing themselves, and until one
+     of them is started everything that needs a cipher or a hash returns
+     NOT_STARTED.  They share libgcrypt (or AWS-LC), so the second finds it
+     started.  A failure is not fatal, as plain HTTP needs neither, and foxtrot
+     refuses a libgcrypt that is too old: the schemes that need them report it
+     when used.  */
+  (void) gq_crypto_start (GQ_CRYPTO_DEFAULT);
+  (void) gf_crypto_start (GF_CRYPTO_DEFAULT);
   rc = twist_tls_register ();
   if (rc != TWIST_OK)
     return rc;

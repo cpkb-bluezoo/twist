@@ -374,6 +374,15 @@ quickstep provides:
 - **No socket ownership**: The caller (Twist) owns the socket
 - **No thread ownership**: The caller owns the thread
 - **No timer ownership**: The caller calls timeout
+- **No clock**: The caller passes the time with every call, as `NOW_NS`
+  (nanoseconds since the Unix epoch, on a clock that does not go backwards).
+  `twist_loop_now_ns` makes it: the wall time at the first call, plus the
+  loop's monotonic clock since. The same value is used for every connection,
+  and for the time certificates are judged at, so the system clock being set
+  does not move it. The loop's own timers stay in monotonic milliseconds, and
+  `twist_clock_ms_of_ns` converts a library's deadline to one of them.
+- **No cryptography started**: `twist_global_init` calls `gq_crypto_start` and
+  `gf_crypto_start` once, before any thread
 
 ### QUIC Integration
 
@@ -708,7 +717,7 @@ looked at for NULs first, keep the write callback.
 The connect timeout is one budget for the whole of making a connection. The mail link (the shared dialer) arms a phase timer for a protocol that
 asks (`twist_mail_link_phase_begin`), and the protocol ends it when it is up;
 for SSH that is the login, so a long transfer is not cut off and a kept session
-never starts one. The key exchange is given the same time (`kex_timeout_us`)
+never starts one. The key exchange is given the same time (`kex_timeout_ns`)
 in place of foxtrot's 60 seconds. The default is five minutes, and a name is
 looked up within the connect timeout or the total time, whichever is less.
 

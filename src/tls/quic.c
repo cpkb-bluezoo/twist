@@ -111,7 +111,7 @@ struct twist_quic
    that mostly applies.  */
 #define QUIC_STREAMS 1024
 
-static int quic_flush (struct twist_quic *q, uint64_t now_us);
+static int quic_flush (struct twist_quic *q, uint64_t now_ns);
 static int ensure_dg (struct twist_quic *q);
 
 static struct quic_stream *
@@ -236,7 +236,7 @@ ev_connected (void *user, const gq_tls_info *info)
 
   if (twist_client_auth_missing (info))
     {
-      gq_conn_close (q->conn, twist_loop_now (q->loop) * 1000u, 1, 1, NULL);
+      gq_conn_close (q->conn, twist_loop_now_ns (q->loop), 1, 1, NULL);
       twist_connection_fail (q->twist, TWIST_ERR_TLS);
       return;
     }
@@ -296,7 +296,7 @@ ev_stream_data (void *user, uint64_t id, const uint8_t *data, size_t len,
     return 0;
   if (action == 2)
     {
-      gq_conn_close (q->conn, twist_loop_now (q->loop) * 1000u, 1,
+      gq_conn_close (q->conn, twist_loop_now_ns (q->loop), 1,
                      H3_STREAM_CREATION_ERROR, NULL);
       twist_connection_fail (q->twist, TWIST_ERR_PROTOCOL);
       return 0;
@@ -325,7 +325,7 @@ ev_stream_stopped (void *user, uint64_t id, uint64_t error)
 }
 
 static int pump_stream (struct twist_quic *q, struct quic_stream *s);
-static int quic_flush (struct twist_quic *q, uint64_t now_us);
+static int quic_flush (struct twist_quic *q, uint64_t now_ns);
 
 static void
 ev_stream_writable (void *user, uint64_t id)
@@ -338,7 +338,7 @@ ev_stream_writable (void *user, uint64_t id)
       twist_connection_fail (q->twist, TWIST_ERR_TLS);
       return;
     }
-  now = q->reading ? q->read_now : twist_loop_now (q->loop) * 1000u;
+  now = q->reading ? q->read_now : twist_loop_now_ns (q->loop);
   quic_flush (q, now);
   if (q->drained != NULL)
     {
@@ -432,7 +432,7 @@ twist_quic_hold_recv (struct twist_connection *conn, uint64_t id, int hold)
   /* Giving the credit back queues the frame that says so: send it now, not
      when something else next sends.  */
   if (!hold)
-    quic_flush (q, twist_loop_now (q->loop) * 1000u);
+    quic_flush (q, twist_loop_now_ns (q->loop));
   return TWIST_OK;
 }
 
@@ -461,7 +461,7 @@ twist_quic_datagram_send (struct twist_connection *conn, const uint8_t *data,
     return TWIST_ERR_AGAIN;
   if (rc != GQ_OK)
     return TWIST_ERR_TLS;
-  return quic_flush (q, twist_loop_now (q->loop) * 1000u);
+  return quic_flush (q, twist_loop_now_ns (q->loop));
 }
 
 size_t
@@ -496,7 +496,7 @@ twist_quic_feed (struct twist_connection *conn, const uint8_t *data, size_t len)
     return;
   if (ensure_dg (q) != TWIST_OK)
     return;
-  now = twist_loop_now (q->loop) * 1000u;
+  now = twist_loop_now_ns (q->loop);
   /* The datagram is decrypted where it lies, so it lies in our own.  The
      batch the sender fills is another part of the same buffer; this is the
      last slot, which no one fills before it is flushed.  */
@@ -535,11 +535,12 @@ ev_early (void *user, int accepted)
 }
 
 static void
-ev_token (void *user, const uint8_t *token, size_t len)
+ev_token (void *user, const uint8_t *token, size_t len, uint32_t version)
 {
   (void) user;
   (void) token;
   (void) len;
+  (void) version;
 }
 
 static void
@@ -761,7 +762,7 @@ send_queued (struct twist_quic *q)
 }
 
 static int
-quic_flush (struct twist_quic *q, uint64_t now_us)
+quic_flush (struct twist_quic *q, uint64_t now_ns)
 {
   int rc;
 
@@ -789,7 +790,7 @@ quic_flush (struct twist_quic *q, uint64_t now_us)
       size_t len = 0;
       gq_path to;
 
-      if (gq_endpoint_send (q->ep, now_us, q->dg + (size_t) q->dg_n * QUIC_DG,
+      if (gq_endpoint_send (q->ep, now_ns, q->dg + (size_t) q->dg_n * QUIC_DG,
                             QUIC_DG, &len, &to) != GQ_OK)
         return TWIST_ERR_TLS;
       if (len == 0)
@@ -807,30 +808,30 @@ quic_socket_ready (struct twist_endpoint *ep)
 
   if (q == NULL)
     return;
-  now = twist_loop_now (q->loop) * 1000u;
+  now = twist_loop_now_ns (q->loop);
   quic_flush (q, now);
 }
 
 static uint64_t
-quic_deadline (void *user, uint64_t now_us)
+quic_deadline (void *user, uint64_t now_ns)
 {
   struct twist_quic *q = user;
 
-  (void) now_us;
+  (void) now_ns;
   if (q->ep == NULL)
     return 0;
   return gq_endpoint_timeout (q->ep);
 }
 
 static void
-quic_fire (void *user, uint64_t now_us)
+quic_fire (void *user, uint64_t now_ns)
 {
   struct twist_quic *q = user;
 
   if (q->ep == NULL)
     return;
-  gq_endpoint_on_timeout (q->ep, now_us);
-  quic_flush (q, now_us);
+  gq_endpoint_on_timeout (q->ep, now_ns);
+  quic_flush (q, now_ns);
 }
 
 static ssize_t quic_read_batch (struct twist_quic *q, uint64_t now);
@@ -839,7 +840,7 @@ static ssize_t
 quic_read (void *user, uint8_t *buf, size_t len)
 {
   struct twist_quic *q = user;
-  uint64_t now = twist_loop_now (q->loop) * 1000u;
+  uint64_t now = twist_loop_now_ns (q->loop);
   ssize_t rc;
 
   (void) buf;
@@ -1024,7 +1025,7 @@ quic_app_send (struct twist_endpoint *ep, const uint8_t *data, size_t len)
   rc = pump_stream (q, s);
   if (rc != TWIST_OK)
     return rc;
-  now = twist_loop_now (q->loop) * 1000u;
+  now = twist_loop_now_ns (q->loop);
   return quic_flush (q, now);
 }
 
@@ -1067,7 +1068,7 @@ twist_quic_finish_stream (struct twist_connection *conn)
     }
   if (gq_conn_stream_finish (q->conn, s->id) != GQ_OK)
     return TWIST_ERR_TLS;
-  now = twist_loop_now (q->loop) * 1000u;
+  now = twist_loop_now_ns (q->loop);
   return quic_flush (q, now);
 }
 
@@ -1154,7 +1155,8 @@ quic_verify_names (void *user, const gq_slice *chain, size_t n,
 
   (void) server_name;
   return twist_verify_chain_names (q->trust, chain, n, q->server_name,
-                                   q->also_name);
+                                   q->also_name,
+                                   twist_loop_now_ns (q->loop) / 1000000000u);
 }
 
 static void
@@ -1298,8 +1300,6 @@ twist_quic_dial (struct twist_loop *loop, const char *server_name,
   if (alpn_len == 0 || alpn_len > 16)
     return TWIST_ERR_INVAL;
   *out = NULL;
-  if (gq_crypto_init () != GQ_OK)
-    return TWIST_ERR_TLS;
   q = calloc (1, sizeof *q);
   if (q == NULL)
     return TWIST_ERR_NOMEM;
@@ -1452,7 +1452,7 @@ twist_quic_dial (struct twist_loop *loop, const char *server_name,
       return TWIST_ERR_TLS;
     }
   fill_events (&cev, q);
-  now = twist_loop_now (q->loop) * 1000u;
+  now = twist_loop_now_ns (q->loop);
   rc = gq_endpoint_connect (q->ep, now, &q->tls, NULL, &q->path, &cev, &q->conn);
   if (rc != GQ_OK)
     {

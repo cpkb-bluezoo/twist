@@ -134,7 +134,9 @@ trusts (const char *cafile, const char *capath, int verify, int *rc_out)
     *rc_out = rc;
   check (twist_pem_certificates (ca_pem, sizeof ca_pem - 1, chain, 4, &n, &der)
          == TWIST_OK && n == 1, "the certificate");
-  ok = gq_trust_verify_chain (trust, chain, n, NULL, NULL) == GQ_OK;
+  /* 2030-01-01; the certificate is valid from 2000 to 2999.  */
+  ok = gq_trust_verify_chain (trust, chain, n, NULL, 1893456000u, NULL)
+       == GQ_OK;
   free (der);
   gq_trust_free (trust);
   return ok;

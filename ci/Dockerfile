@@ -62,8 +62,8 @@ RUN curl -fsSL -o libgcrypt.tar.bz2 \
 # workflows name the commits of those releases, so that a tag that is moved is
 # a change to these layers and the cache does not hand back an old build.  GnuTLS is wanted explicitly: it is
 # quickstep's certificate checking, which twist cannot do without.
-ARG QUICKSTEP_REF=v0.0.4
-ARG FOXTROT_REF=v0.0.1
+ARG QUICKSTEP_REF=v0.0.5
+ARG FOXTROT_REF=v0.0.2
 ENV CC=gcc PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
 RUN mkdir /deps-quickstep && cd /deps-quickstep \
     && git init -q \

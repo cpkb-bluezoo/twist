@@ -39,8 +39,8 @@ jobs:
     env:
       # The released versions twist is built and tested with: the least that
       # configure.ac accepts.  Raise them with it.
-      QUICKSTEP_VERSION: v0.0.4
-      FOXTROT_VERSION: v0.0.1
+      QUICKSTEP_VERSION: v0.0.5
+      FOXTROT_VERSION: v0.0.2
     steps:
       - uses: actions/checkout@v7
 

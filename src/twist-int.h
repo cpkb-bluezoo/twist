@@ -549,6 +549,15 @@ void twist_loop_set_ext (struct twist_loop *loop, void *ext,
 void twist_loop_set_now (struct twist_loop *loop, uint64_t (*now_ms) (void *),
                          void *user);
 uint64_t twist_loop_now (struct twist_loop *loop);
+/* The time for quickstep and foxtrot (their NOW_NS): nanoseconds since the Unix
+   epoch, on a clock that does not go backwards, the same for every loop.  It is
+   the loop's clock (twist_loop_now) since the wall time of the first call, so a
+   loop with a clock of its own (twist_loop_set_now) is on it too.
+   twist_clock_ns_of_ms and twist_clock_ms_of_ns convert between the two:
+   the second rounds up, to where a timer for that time is set.  */
+uint64_t twist_loop_now_ns (struct twist_loop *loop);
+uint64_t twist_clock_ns_of_ms (uint64_t ms);
+uint64_t twist_clock_ms_of_ns (uint64_t ns);
 int twist_loop_run_once (struct twist_loop *loop);
 int twist_loop_run_once_ms (struct twist_loop *loop, int wait_ms);
 void twist_loop_on_readable (struct twist_loop *loop, int fd);
@@ -559,11 +568,11 @@ void twist_loop_set_watch (struct twist_loop *loop,
                            void (*watch) (void *, int fd, int interest),
                            void *user);
 void twist_loop_set_aux_timeout (struct twist_loop *loop,
-                                 uint64_t (*deadline_us) (void *,
-                                                          uint64_t now_us),
+                                 uint64_t (*deadline_ns) (void *,
+                                                          uint64_t now_ns),
                                  void *user);
 void twist_loop_set_aux_fire (struct twist_loop *loop,
-                              void (*fire) (void *, uint64_t now_us));
+                              void (*fire) (void *, uint64_t now_ns));
 int twist_loop_schedule (struct twist_loop *loop, uint64_t deadline_ms,
                          void (*cb) (void *), void *user,
                          struct twist_timer **out);
@@ -593,6 +602,7 @@ void twist_loop_give_rbuf (struct twist_loop *loop, uint8_t *buf);
 struct twist_connection *twist_connection_new (struct twist_loop *loop);
 void twist_connection_free (struct twist_connection *conn);
 struct twist_endpoint *twist_connection_endpoint (struct twist_connection *conn);
+struct twist_loop *twist_connection_loop (struct twist_connection *conn);
 void twist_connection_set_handler (struct twist_connection *conn,
                                    const struct twist_protocol_handler *h);
 void twist_connection_set_fd (struct twist_connection *conn, int fd);
@@ -989,6 +999,12 @@ struct gq_tls_config;
 struct gq_tls_info;
 struct gq_trust;
 
+/* Read PATH, which may be up to CEILING bytes, into memory from malloc (*OUT, of
+   *OUT_LEN bytes: no terminator).  quickstep reads no files, so a key, a
+   certificate or a bundle of authorities comes through this.  A key wants
+   gq_wipe before it is freed.  */
+int twist_read_file (const char *path, size_t ceiling, char **out,
+                     size_t *out_len);
 /* The certificate authorities for a connection: CAFILE and CAPATH, or the
    environment's, or the system's (tls/trust.c).  */
 int twist_trust_load (struct gq_trust *trust, const char *cafile,
@@ -1002,10 +1018,13 @@ int twist_verify_accept (void *user, const gq_slice *chain, size_t n,
 /* Whether CHAIN (N DER certificates, leaf first) is valid against TRUST for
    NAME and, if ALSO is not NULL, for ALSO as well (a DNS name, or an IP
    address as text).  0 if so, nonzero if not.  The callback of a handshake
-   that has to prove two identities, as a resolver found by discovery does.  */
+   that has to prove two identities, as a resolver found by discovery does.
+   NOW_S is the time the certificates are judged at, in seconds since the Unix
+   epoch (quickstep trusts nothing at 0).  */
 int twist_verify_chain_names (const struct gq_trust *trust,
                               const gq_slice *chain, size_t n,
-                              const char *name, const char *also);
+                              const char *name, const char *also,
+                              uint64_t now_s);
 int twist_keylog_wanted (void);
 void twist_keylog_write (void *user, const char *line);
 struct twist_client_auth;
@@ -2763,7 +2782,8 @@ int twist_dict_attach (struct twist_transfer *transfer);
 /* scp and sftp: an SSH session (foxtrot) on a TCP endpoint.  The output
    of a handler built with twist_ssh_new (transfer, 0) goes to the sink set
    with twist_ssh_set_sink, and its clock is set with twist_ssh_set_time
-   (microseconds), so that it can be driven in-process.  twist_ssh_start
+   (NOW_NS, as quickstep and foxtrot take it), so that it can be driven
+   in-process.  twist_ssh_start
    sends our identification and begins the key exchange.  */
 struct twist_ssh;
 struct twist_ssh *twist_ssh_new (struct twist_transfer *transfer, int live);
@@ -2772,7 +2792,7 @@ void twist_ssh_set_sink (struct twist_ssh *ssh,
                          int (*sink) (void *user, const uint8_t *data,
                                       size_t len),
                          void *user);
-void twist_ssh_set_time (struct twist_ssh *ssh, uint64_t now_us);
+void twist_ssh_set_time (struct twist_ssh *ssh, uint64_t now_ns);
 int twist_ssh_start (struct twist_ssh *ssh);
 size_t twist_ssh_receive (struct twist_ssh *ssh, const uint8_t *data,
                           size_t len);

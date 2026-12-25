@@ -6,6 +6,12 @@ Please send Twist bug reports to <dog@gnu.org>
 
 Version 0.1 - unreleased
 
+  * needs quickstep 0.0.5 and foxtrot 0.0.2, which start no cryptography of
+    their own, take the time as NOW_NS and read no files.  twist_global_init now
+    starts it (the default profile, before any thread), and a program that
+    uses libtwist without calling it gets TWIST_ERR_TLS or TWIST_ERR_AUTH
+    where it used to work by luck of the first call.  Certificates are
+    judged at the time of the connection's loop, as the libraries are told it
   * HTTP/1, HTTP/2, and HTTP/3, plus FTP, mail, MQTT, LDAP,
     WebSocket, Gopher, DICT, Telnet, RTSP, TFTP, and FILE
   * telnet sessions: the server's text is written out, its option

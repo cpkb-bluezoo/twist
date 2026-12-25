@@ -61,8 +61,8 @@ struct twist_loop
   size_t fd_of_cap;
   uint64_t (*now_ms_fn) (void *);
   void *now_user;
-  uint64_t (*aux_deadline_us) (void *, uint64_t now_us);
-  void (*aux_fire) (void *, uint64_t now_us);
+  uint64_t (*aux_deadline_ns) (void *, uint64_t now_ns);
+  void (*aux_fire) (void *, uint64_t now_ns);
   void *aux_user;
   void (*watch_cb) (void *, int fd, int interest);
   void *watch_user;
@@ -199,6 +199,52 @@ twist_loop_set_now (struct twist_loop *loop, uint64_t (*now_ms) (void *),
   loop->now_user = user;
 }
 
+/* The libraries take their time as nanoseconds since the Unix epoch on a clock
+   that does not go backwards.  That is the wall time once, when the first call
+   is made, and the loop's clock since: BASE_NS is the difference between the
+   wall clock and the monotonic one then.  It is the same for every loop and
+   thread, so the times of two connections can be compared, and a certificate
+   is judged by a time that does not jump when the system clock is set.  */
+static uint64_t
+clock_base_ns (void)
+{
+  static uint64_t base;
+  uint64_t b = __atomic_load_n (&base, __ATOMIC_ACQUIRE);
+  uint64_t none = 0;
+  struct timespec wall, mono;
+
+  if (b != 0)
+    return b;
+  if (clock_gettime (CLOCK_REALTIME, &wall) != 0
+      || clock_gettime (CLOCK_MONOTONIC, &mono) != 0)
+    return 1;
+  b = (uint64_t) wall.tv_sec * 1000000000u + (uint64_t) wall.tv_nsec
+      - ((uint64_t) mono.tv_sec * 1000000000u + (uint64_t) mono.tv_nsec);
+  /* Two threads may both get here; the first value stays, so that they agree.  */
+  if (!__atomic_compare_exchange_n (&base, &none, b, 0, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE))
+    b = __atomic_load_n (&base, __ATOMIC_ACQUIRE);
+  return b;
+}
+
+uint64_t
+twist_clock_ns_of_ms (uint64_t ms)
+{
+  return clock_base_ns () + ms * 1000000u;
+}
+
+/* The loop time, in milliseconds, that is at or after NS: where a timer for
+   that deadline is set.  A time that has passed gives 0.  */
+uint64_t
+twist_clock_ms_of_ns (uint64_t ns)
+{
+  uint64_t base = clock_base_ns ();
+
+  if (ns <= base)
+    return 0;
+  return (ns - base + 999999u) / 1000000u;
+}
+
 uint64_t
 twist_loop_now (struct twist_loop *loop)
 {
@@ -209,6 +255,19 @@ twist_loop_now (struct twist_loop *loop)
   if (clock_gettime (CLOCK_MONOTONIC, &ts) != 0)
     return 0;
   return (uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u;
+}
+
+uint64_t
+twist_loop_now_ns (struct twist_loop *loop)
+{
+  struct timespec ts;
+
+  if (loop != NULL && loop->now_ms_fn != NULL)
+    return twist_clock_ns_of_ms (loop->now_ms_fn (loop->now_user));
+  if (clock_gettime (CLOCK_MONOTONIC, &ts) != 0)
+    return clock_base_ns ();
+  return clock_base_ns () + (uint64_t) ts.tv_sec * 1000000000u
+         + (uint64_t) ts.tv_nsec;
 }
 
 void
@@ -224,16 +283,16 @@ twist_loop_set_watch (struct twist_loop *loop,
 
 void
 twist_loop_set_aux_timeout (struct twist_loop *loop,
-                            uint64_t (*deadline_us) (void *, uint64_t now_us),
+                            uint64_t (*deadline_ns) (void *, uint64_t now_ns),
                             void *user)
 {
-  loop->aux_deadline_us = deadline_us;
+  loop->aux_deadline_ns = deadline_ns;
   loop->aux_user = user;
 }
 
 void
 twist_loop_set_aux_fire (struct twist_loop *loop,
-                         void (*fire) (void *, uint64_t now_us))
+                         void (*fire) (void *, uint64_t now_ns))
 {
   loop->aux_fire = fire;
 }
@@ -438,12 +497,13 @@ twist_loop_next_timeout (struct twist_loop *loop, uint64_t now_ms)
   heap = twist_timer_heap_deadline (loop->timers);
   if (heap != 0)
     best = heap;
-  if (loop->aux_deadline_us != NULL)
+  if (loop->aux_deadline_ns != NULL)
     {
-      uint64_t us = loop->aux_deadline_us (loop->aux_user, now_ms * 1000u);
-      if (us != 0)
+      uint64_t ns = loop->aux_deadline_ns (loop->aux_user,
+                                           twist_clock_ns_of_ms (now_ms));
+      if (ns != 0)
         {
-          uint64_t ms = us / 1000u;
+          uint64_t ms = twist_clock_ms_of_ns (ns);
           if (ms < best)
             best = ms;
         }
@@ -512,15 +572,15 @@ twist_loop_on_writable (struct twist_loop *loop, int fd)
 static void
 fire_aux (struct twist_loop *loop, uint64_t now_ms)
 {
-  uint64_t now_us;
+  uint64_t now_ns;
   uint64_t due;
 
-  if (loop->aux_fire == NULL || loop->aux_deadline_us == NULL)
+  if (loop->aux_fire == NULL || loop->aux_deadline_ns == NULL)
     return;
-  now_us = now_ms * 1000u;
-  due = loop->aux_deadline_us (loop->aux_user, now_us);
-  if (due != 0 && due <= now_us)
-    loop->aux_fire (loop->aux_user, now_us);
+  now_ns = twist_clock_ns_of_ms (now_ms);
+  due = loop->aux_deadline_ns (loop->aux_user, now_ns);
+  if (due != 0 && due <= now_ns)
+    loop->aux_fire (loop->aux_user, now_ns);
 }
 
 void

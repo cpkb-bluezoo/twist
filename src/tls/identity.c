@@ -22,6 +22,7 @@
 
 #include "twist-int.h"
 
+#include <quickstep/crypto.h>
 #include <quickstep/sign.h>
 #include <quickstep/status.h>
 #include <quickstep/tls.h>
@@ -214,8 +215,12 @@ twist_pem_certificates (const char *text, size_t len, gq_slice *chain,
   return TWIST_OK;
 }
 
-static int
-read_file (const char *path, char **out, size_t *out_len)
+/* Read the whole of PATH, up to CEILING bytes, into memory from malloc.  The
+   libraries read no files of their own, so a key or a bundle of authorities is
+   read here and handed to them.  A key wants wiping (gq_wipe) before it is
+   freed.  */
+int
+twist_read_file (const char *path, size_t ceiling, char **out, size_t *out_len)
 {
   FILE *fp;
   char *buf;
@@ -240,8 +245,9 @@ read_file (const char *path, char **out, size_t *out_len)
           size_t ncap = cap * 2;
           char *grown;
 
-          if (ncap > TWIST_IN_CEILING)
+          if (ncap > ceiling)
             {
+              gq_wipe (buf, n);
               free (buf);
               fclose (fp);
               return TWIST_ERR_TLS;
@@ -249,6 +255,7 @@ read_file (const char *path, char **out, size_t *out_len)
           grown = realloc (buf, ncap);
           if (grown == NULL)
             {
+              gq_wipe (buf, n);
               free (buf);
               fclose (fp);
               return TWIST_ERR_NOMEM;
@@ -263,6 +270,7 @@ read_file (const char *path, char **out, size_t *out_len)
     }
   if (ferror (fp))
     {
+      gq_wipe (buf, n);
       free (buf);
       fclose (fp);
       return TWIST_ERR_TLS;
@@ -294,7 +302,7 @@ twist_client_auth_load (struct twist_client_auth **out, const char *certfile,
   auth = calloc (1, sizeof *auth);
   if (auth == NULL)
     return TWIST_ERR_NOMEM;
-  rc = read_file (certfile, &pem, &pem_len);
+  rc = twist_read_file (certfile, TWIST_IN_CEILING, &pem, &pem_len);
   if (rc != TWIST_OK)
     {
       free (auth);
@@ -308,7 +316,17 @@ twist_client_auth_load (struct twist_client_auth **out, const char *certfile,
       free (auth);
       return rc;
     }
-  if (gq_privkey_from_pem_file (&auth->key, keyfile) != GQ_OK)
+  rc = twist_read_file (keyfile, TWIST_IN_CEILING, &pem, &pem_len);
+  if (rc != TWIST_OK)
+    {
+      free (auth->der);
+      free (auth);
+      return rc;
+    }
+  rc = gq_privkey_from_pem (&auth->key, pem, pem_len);
+  gq_wipe (pem, pem_len);
+  free (pem);
+  if (rc != GQ_OK)
     {
       free (auth->der);
       free (auth);

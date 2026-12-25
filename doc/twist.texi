@@ -103,9 +103,12 @@ when it has ended.
 
 @deftypefun int twist_global_init (void)
 @deftypefunx void twist_global_cleanup (void)
-Prepare the library, and release what @code{twist_global_init} prepared.  A
-second call to @code{twist_global_init} does nothing.  Do not call it from two
-threads at once.
+Prepare the library, and release what @code{twist_global_init} prepared.  This
+starts the cryptography of quickstep and foxtrot, which start none of their
+own: until it is done, a TLS, QUIC, SSH or SMB transfer fails.  Call it once,
+before the program has a second thread.  A second call to
+@code{twist_global_init} does nothing.  Do not call it from two threads at
+once.
 @end deftypefun
 
 @deftypefun {twist_transfer *} twist_transfer_new (void)
@@ -2441,7 +2444,7 @@ run on, for the next transfer started on it.
 
 @subheading Requirements
 
-SSH comes from the foxtrot library, version 0.0.1 or later, which needs
+SSH comes from the foxtrot library, version 0.0.2 or later, which needs
 libgcrypt 1.12.4 or later.
 
 @node SMB and SMBS

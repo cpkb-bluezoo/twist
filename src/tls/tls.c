@@ -63,7 +63,9 @@ tls_verify_names (void *user, const gq_slice *chain, size_t n,
   if (t == NULL)
     return -1;
   return twist_verify_chain_names (t->trust, chain, n, t->server_name,
-                                   t->also_name);
+                                   t->also_name,
+                                   twist_loop_now_ns (twist_connection_loop (user))
+                                   / 1000000000u);
 }
 
 static int
@@ -174,8 +176,6 @@ tls_start (struct twist_connection *conn, const struct twist_tls_want *want)
 
   if (conn == NULL || want == NULL)
     return TWIST_ERR_INVAL;
-  if (gq_crypto_init () != GQ_OK)
-    return TWIST_ERR_TLS;
   t = calloc (1, sizeof *t);
   if (t == NULL)
     return TWIST_ERR_NOMEM;
@@ -268,7 +268,8 @@ tls_start (struct twist_connection *conn, const struct twist_tls_want *want)
       return TWIST_ERR_TLS;
     }
   twist_connection_set_tls (conn, t, tls_free);
-  if (gq_tlsauto_start (t->tls) != GQ_OK)
+  if (gq_tlsauto_start (t->tls, twist_loop_now_ns (twist_connection_loop (conn)))
+      != GQ_OK)
     return TWIST_ERR_TLS;
   return TWIST_OK;
 }
@@ -282,7 +283,9 @@ tls_receive (struct twist_connection *conn, const uint8_t *data, size_t len)
     return TWIST_ERR_TLS;
   if (len == 0)
     return TWIST_OK;
-  if (gq_tlsauto_receive (t->tls, data, len) != GQ_OK)
+  if (gq_tlsauto_receive (t->tls, data, len,
+                          twist_loop_now_ns (twist_connection_loop (conn)))
+      != GQ_OK)
     return TWIST_ERR_TLS;
   return TWIST_OK;
 }

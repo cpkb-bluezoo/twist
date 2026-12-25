@@ -82,6 +82,9 @@ static const char names_pem[] =
     "-----END CERTIFICATE-----\n"
     "";
 
+/* 2030-01-01, inside the validity of the certificate above.  */
+#define NOW 1893456000u
+
 /* A resolver found by discovery (RFC 9462 section 4.2) is found over plain
    UDP, so anyone who can answer that can name a resolver of their own, with a
    good certificate for its own name.  What they cannot have is a certificate
@@ -101,25 +104,35 @@ test_verify_two_names (void)
          "the certificate is an authority");
   check (twist_pem_certificates (names_pem, sizeof names_pem - 1, chain, 4, &n,
                                  &storage) == TWIST_OK && n == 1, "the chain");
-  check (twist_verify_chain_names (trust, chain, n, "dot.example", NULL) == 0,
+  check (twist_verify_chain_names (trust, chain, n, "dot.example", NULL,
+                                   NOW) == 0,
          "the resolver's name alone");
   check (twist_verify_chain_names (trust, chain, n, "dot.example",
-                                   "192.0.2.53") == 0,
+                                   "192.0.2.53", NOW) == 0,
          "its name and the address that was asked");
   check (twist_verify_chain_names (trust, chain, n, "dot.example",
-                                   "192.0.2.54") != 0,
+                                   "192.0.2.54", NOW) != 0,
          "not for another address");
   check (twist_verify_chain_names (trust, chain, n, "dot.example",
-                                   "10.0.0.1") != 0,
+                                   "10.0.0.1", NOW) != 0,
          "nor a private one");
   check (twist_verify_chain_names (trust, chain, n, "evil.example",
-                                   "192.0.2.53") != 0,
+                                   "192.0.2.53", NOW) != 0,
          "nor for another name");
-  check (twist_verify_chain_names (trust, chain, n, "evil.example", NULL) != 0,
+  check (twist_verify_chain_names (trust, chain, n, "evil.example", NULL,
+                                   NOW) != 0,
          "a wrong name alone");
   check (twist_verify_chain_names (empty, chain, n, "dot.example",
-                                   "192.0.2.53") != 0,
+                                   "192.0.2.53", NOW) != 0,
          "no authority, no trust");
+  /* The time the certificates are judged at is the caller's: the library
+     reads no clock.  The certificate is valid from 2026-10-22 to 2126-09-28.  */
+  check (twist_verify_chain_names (trust, chain, n, "dot.example", NULL,
+                                   1700000000u) != 0, "not yet valid");
+  check (twist_verify_chain_names (trust, chain, n, "dot.example", NULL,
+                                   5000000000u) != 0, "expired");
+  check (twist_verify_chain_names (trust, chain, n, "dot.example", NULL, 0)
+         != 0, "a time of 0 trusts nothing");
   free (storage);
   gq_trust_free (trust);
   gq_trust_free (empty);

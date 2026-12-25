@@ -28,8 +28,6 @@
 int
 twist_sha256 (const void *data, size_t len, uint8_t out[32])
 {
-  if (gq_crypto_init () != GQ_OK)
-    return TWIST_ERR_AUTH;
   if (gq_hash_compute (GQ_HASH_SHA256, data, len, out, 32) != GQ_OK)
     return TWIST_ERR_AUTH;
   return TWIST_OK;

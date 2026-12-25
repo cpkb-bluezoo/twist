@@ -74,8 +74,8 @@ AS_IF([test "x$with_quickstep" != xyes],
    AS_IF([test -n "$tw_qs_pc"],
      [PKG_CONFIG_PATH="$tw_qs_pc${PKG_CONFIG_PATH:+:}$PKG_CONFIG_PATH"
       export PKG_CONFIG_PATH])])
-PKG_CHECK_MODULES([QUICKSTEP], [quickstep >= 0.0.4], [],
-  [AC_MSG_ERROR([quickstep 0.0.4 or later is required.  Install it, and make pkg-config see its quickstep.pc])])
+PKG_CHECK_MODULES([QUICKSTEP], [quickstep >= 0.0.5], [],
+  [AC_MSG_ERROR([quickstep 0.0.5 or later is required.  Install it, and make pkg-config see its quickstep.pc])])
 
 dnl foxtrot is the SSH engine under scp and sftp, installed beside quickstep.
 dnl It needs libgcrypt 1.12.4 or later and refuses to start with an older
@@ -100,8 +100,8 @@ AS_IF([test "x$with_foxtrot" != xyes],
    AS_IF([test -n "$tw_ft_pc"],
      [PKG_CONFIG_PATH="$tw_ft_pc${PKG_CONFIG_PATH:+:}$PKG_CONFIG_PATH"
       export PKG_CONFIG_PATH])])
-PKG_CHECK_MODULES([FOXTROT], [foxtrot >= 0.0.1], [],
-  [AC_MSG_ERROR([foxtrot 0.0.1 or later is required.  Install it, and make pkg-config see its foxtrot.pc])])
+PKG_CHECK_MODULES([FOXTROT], [foxtrot >= 0.0.2], [],
+  [AC_MSG_ERROR([foxtrot 0.0.2 or later is required.  Install it, and make pkg-config see its foxtrot.pc])])
 PKG_CHECK_MODULES([LIBGCRYPT], [libgcrypt >= 1.12.4], [],
   [AC_MSG_ERROR([libgcrypt 1.12.4 or later is required by foxtrot.  Install it, for example under /usr/local, and make pkg-config see it])])
 tw_save_CPPFLAGS=$CPPFLAGS

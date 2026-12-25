@@ -26,8 +26,8 @@ jobs:
     env:
       # The released versions twist is built and tested with: the least that
       # configure.ac accepts.  Raise them with it.
-      QUICKSTEP_VERSION: v0.0.4
-      FOXTROT_VERSION: v0.0.1
+      QUICKSTEP_VERSION: v0.0.5
+      FOXTROT_VERSION: v0.0.2
     # libbrotli is optional, so both builds are tested.  With --with-brotli
     # configure fails if it is not found, and the leg cannot pass by not
     # testing br.

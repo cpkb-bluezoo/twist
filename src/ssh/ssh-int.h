@@ -88,7 +88,7 @@ struct twist_ssh
      clock when there is no loop.  */
   int (*sink) (void *user, const uint8_t *data, size_t len);
   void *sink_user;
-  uint64_t clock_us;
+  uint64_t clock_ns;
   int ending;
   int finished;
   int pending_err;
@@ -174,7 +174,7 @@ void twist_ssh_maybe_begin (struct twist_ssh *s);
    could not.  */
 void twist_ssh_sign_answer (struct twist_ssh *s, const uint8_t *sig, size_t len);
 void twist_ssh_sign_failed (struct twist_ssh *s);
-uint64_t twist_ssh_now_us (const struct twist_ssh *s);
+uint64_t twist_ssh_now_ns (const struct twist_ssh *s);
 /* A call into the session made from the loop, such as a timer's, is made
    between these, so that a finish it asks for waits until the call is back.  */
 void twist_ssh_enter (struct twist_ssh *s);

@@ -150,7 +150,10 @@ struct server
   int release_held;		/* Answer them now: the close was answered.  */
 };
 
-static uint64_t now_us = 1000000;
+/* The time given to foxtrot, NOW_NS: nanoseconds since the Unix epoch.  A
+   server judges a user's certificate by it, so it is the real date, set when
+   the tests start.  */
+static uint64_t now_ns;
 static char home[256];
 static uint8_t content[FILE_LEN];
 
@@ -246,13 +249,6 @@ static unsigned next_server_methods;	/* For the next server; then reset.  */
 static gf_key *shared_host;
 /* When set, every server trusts this CA for user certificates.  */
 static const gf_key *trusted_ca;
-
-static uint64_t
-sv_unix_time (void *user)
-{
-  (void) user;
-  return (uint64_t) time (NULL);
-}
 
 static int
 sv_auth_request (void *user, const gf_auth_request *req)
@@ -756,7 +752,6 @@ server_new (struct server *sv)
       cfg.server_auth.trusted_user_cas = cas;
       cfg.server_auth.ntrusted_user_cas = 1;
     }
-  ev.unix_time = sv_unix_time;
   ev.user = sv;
   ev.auth_kbdint_response = sv_kbd_response;
   ev.write = sv_write;
@@ -766,7 +761,7 @@ server_new (struct server *sv)
   ev.closed = sv_closed;
   if (gf_session_server_new (&sv->s, &cfg, &ev) != GF_OK)
     return -1;
-  return gf_session_start (sv->s, now_us) == GF_OK ? 0 : -1;
+  return gf_session_start (sv->s, now_ns) == GF_OK ? 0 : -1;
 }
 
 static void
@@ -823,7 +818,7 @@ static void
 to_server (struct world *w, const uint8_t *data, size_t len)
 {
   if (w->sv != NULL && w->sv->s != NULL)
-    gf_session_receive (w->sv->s, now_us, data, len);
+    gf_session_receive (w->sv->s, now_ns, data, len);
 }
 
 /* Run the exchange until nothing moves or the transfer ends.  */
@@ -1044,7 +1039,7 @@ start (struct world *w, struct server *sv, const struct setup *su)
     w->ssh->agent_timeout_ms = su->agent_timeout_ms;
   check (w->ssh != NULL, "ssh new");
   twist_ssh_set_sink (w->ssh, client_sink, &w->c2s);
-  twist_ssh_set_time (w->ssh, now_us);
+  twist_ssh_set_time (w->ssh, now_ns);
   return transfer;
 }
 
@@ -1090,7 +1085,7 @@ test_download (size_t chunk)
   check (server_new (&sv) == 0, "server");
   su.chunk = chunk;
   transfer = run (&w, &sv, &su);
-  gf_session_receive (sv.s, now_us, w.c2s.data, w.c2s.len);
+  gf_session_receive (sv.s, now_ns, w.c2s.data, w.c2s.len);
   check (transfer->done && transfer->result == TWIST_OK, "download ends well");
   check (got_len == sizeof content && memcmp (got, content, got_len) == 0,
          "the file is whole");
@@ -1601,7 +1596,7 @@ test_upload (size_t chunk, int streamed)
   su.streamed = streamed;
   su.chunk = chunk;
   transfer = run (&w, &sv, &su);
-  gf_session_receive (sv.s, now_us, w.c2s.data, w.c2s.len);
+  gf_session_receive (sv.s, now_ns, w.c2s.data, w.c2s.len);
   check (transfer->done && transfer->result == TWIST_OK, "upload ends well");
   check (uploaded_is (&sv, big, sizeof big), "the whole file arrived");
   check ((sv.up_flags & (GF_FXF_WRITE | GF_FXF_CREAT | GF_FXF_TRUNC))
@@ -1632,7 +1627,7 @@ test_upload_one_byte (void)
   feed_piece_default = 1;
   transfer = run (&w, &sv, &su);
   feed_piece_default = 7001;
-  gf_session_receive (sv.s, now_us, w.c2s.data, w.c2s.len);
+  gf_session_receive (sv.s, now_ns, w.c2s.data, w.c2s.len);
   check (transfer->done && transfer->result == TWIST_OK,
          "a source of one byte at a time: upload ends well");
   check (uploaded_is (&sv, content, 300), "and the file is whole");
@@ -3521,7 +3516,7 @@ test_timeout (void)
   transfer = start (&w, &sv, &su);
   check (twist_ssh_start (w.ssh) == TWIST_OK, "start");
   due = twist_ssh_deadline (w.ssh);
-  check (due != UINT64_MAX && due > now_us, "deadline set");
+  check (due != UINT64_MAX && due > now_ns, "deadline set");
   twist_ssh_set_time (w.ssh, due);
   twist_ssh_timeout (w.ssh);
   check (transfer->done && transfer->result == TWIST_ERR_TIMEOUT, "timeout");
@@ -3861,7 +3856,7 @@ ts_serve (void *arg)
               ts_close (c);
               continue;
             }
-          gf_session_receive (c->sv->s, now_us, buf, (size_t) nread);
+          gf_session_receive (c->sv->s, now_ns, buf, (size_t) nread);
           ts_flush (c);
           if (c->sv->release_held)
             {
@@ -5893,7 +5888,7 @@ test_connect_timeout_kex (void)
   check (twist_ssh_start (w.ssh) == TWIST_OK, "start");
   pump (&w, transfer, 65536);
   check (transfer->done && transfer->result == TWIST_OK
-         && w.ssh->config.conn.kex_timeout_us == 120000000u,
+         && w.ssh->config.conn.kex_timeout_ns == 120000000000u,
          "the key exchange has the connect timeout");
   twist_transfer_free (transfer);
   server_free (&sv);
@@ -6141,12 +6136,13 @@ run_tests (void)
 
   /* foxtrot refuses a libgcrypt older than the version it was written
      against, and then nothing here can run.  Say so, and skip.  */
-  if (gf_crypto_init () != GF_OK)
+  if (gf_crypto_start (GF_CRYPTO_DEFAULT) != GF_OK)
     {
       fputs ("test-ssh: libgcrypt is older than foxtrot requires "
              "(1.12.4); skipping\n", stderr);
       return 77;
     }
+  now_ns = (uint64_t) time (NULL) * 1000000000u;
   snprintf (home, sizeof home, "/tmp/twist-test-ssh-%ld", (long) getpid ());
   mkdir (home, 0700);
   setenv ("HOME", home, 1);

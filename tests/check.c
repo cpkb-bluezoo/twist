@@ -28,6 +28,18 @@
 
 int failed;
 
+/* quickstep and foxtrot start no cryptography of their own, and fail with
+   NOT_STARTED until it is, so a program does that once, before it has a thread
+   (twist_global_init).  A test is one: do it here, ahead of main, for every
+   test that is linked with this file.  */
+static void check_start (void) __attribute__ ((constructor));
+
+static void
+check_start (void)
+{
+  twist_global_init ();
+}
+
 void
 check (int cond, const char *what)
 {

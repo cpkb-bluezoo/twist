@@ -46,11 +46,11 @@ static const char *ssh_password (const struct twist_transfer *transfer);
 static const struct twist_protocol_handler ssh_handler;
 
 uint64_t
-twist_ssh_now_us (const struct twist_ssh *s)
+twist_ssh_now_ns (const struct twist_ssh *s)
 {
   if (s->transfer->loop != NULL)
-    return twist_loop_now (s->transfer->loop) * 1000u;
-  return s->clock_us;
+    return twist_loop_now_ns (s->transfer->loop);
+  return s->clock_ns;
 }
 
 void
@@ -305,7 +305,7 @@ ssh_end (struct twist_ssh *s, int err)
       && gf_session_phase (s->session) != GF_PHASE_CLOSED)
     {
       s->ending = 1;
-      gf_session_disconnect (s->session, twist_ssh_now_us (s),
+      gf_session_disconnect (s->session, twist_ssh_now_ns (s),
                              GF_DISCONNECT_BY_APPLICATION, "done");
     }
   ssh_complete (s, err);
@@ -355,7 +355,7 @@ ssh_on_timer (void *user)
 static void
 ssh_arm (struct twist_ssh *s)
 {
-  uint64_t us, ms;
+  uint64_t ns, ms;
 
   if (s->timer != NULL)
     {
@@ -364,10 +364,10 @@ ssh_arm (struct twist_ssh *s)
     }
   if (s->finished || s->session == NULL || s->transfer->loop == NULL)
     return;
-  us = gf_session_timeout (s->session);
-  if (us == UINT64_MAX)
+  ns = gf_session_timeout (s->session);
+  if (ns == UINT64_MAX)
     return;
-  ms = us / 1000u + (us % 1000u != 0);
+  ms = twist_clock_ms_of_ns (ns);
   twist_loop_schedule (s->transfer->loop, ms, ssh_on_timer, s, &s->timer);
 }
 
@@ -574,7 +574,8 @@ twist_ssh_begin (struct twist_ssh *s)
   /* The key exchange has the time allowed for connecting, not foxtrot's 60
      seconds; the time to be connected in is the user's to set.  */
   if (s->transfer->connect_timeout_ms > 0)
-    s->config.conn.kex_timeout_us = (uint64_t) s->transfer->connect_timeout_ms * 1000u;
+    s->config.conn.kex_timeout_ns
+      = (uint64_t) s->transfer->connect_timeout_ms * 1000000u;
   s->config.client_auth.user = s->user;
   /* The agent's keys first, then those read from files.  */
   {
@@ -619,7 +620,7 @@ twist_ssh_begin (struct twist_ssh *s)
   if (rc != GF_OK)
     return rc == GF_ERR_NOMEM ? TWIST_ERR_NOMEM : TWIST_ERR_UNSUPPORTED;
   s->depth++;
-  rc = gf_session_start (s->session, twist_ssh_now_us (s));
+  rc = gf_session_start (s->session, twist_ssh_now_ns (s));
   s->depth--;
   ssh_after (s, rc);
   /* What the server sent while the files were loading was not taken; the
@@ -656,7 +657,7 @@ twist_ssh_start (struct twist_ssh *s)
 {
   if (s == NULL || s->session != NULL || s->load != NULL)
     return TWIST_ERR_INVAL;
-  if (gf_crypto_init () != GF_OK)
+  if (gf_crypto_active_profile () == GF_CRYPTO_NONE)
     {
       twist_ssh_detail (s, _("SSH needs libgcrypt 1.12.4 or later, and the "
                              "one in use is older or unusable"));
@@ -686,7 +687,7 @@ twist_ssh_receive (struct twist_ssh *s, const uint8_t *data, size_t len)
   if (s->session == NULL)
     return 0;
   s->depth++;
-  rc = gf_session_receive (s->session, twist_ssh_now_us (s), data, len);
+  rc = gf_session_receive (s->session, twist_ssh_now_ns (s), data, len);
   s->depth--;
   ssh_after (s, rc);
   return len;
@@ -700,7 +701,7 @@ twist_ssh_timeout (struct twist_ssh *s)
   if (s == NULL || s->session == NULL || s->finished)
     return;
   s->depth++;
-  rc = gf_session_on_timeout (s->session, twist_ssh_now_us (s));
+  rc = gf_session_on_timeout (s->session, twist_ssh_now_ns (s));
   s->depth--;
   ssh_after (s, rc);
 }
@@ -723,9 +724,9 @@ twist_ssh_set_sink (struct twist_ssh *s,
 }
 
 void
-twist_ssh_set_time (struct twist_ssh *s, uint64_t now_us)
+twist_ssh_set_time (struct twist_ssh *s, uint64_t now_ns)
 {
-  s->clock_us = now_us;
+  s->clock_ns = now_ns;
 }
 
 /* ---- endpoint callbacks ---- */

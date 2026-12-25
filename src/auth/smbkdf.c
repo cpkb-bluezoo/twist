@@ -56,8 +56,6 @@ twist_smb_kdf (const uint8_t *key, size_t keylen,
     return TWIST_ERR_INVAL;
   if (labellen + contextlen > KDF_MAX_INPUT)
     return TWIST_ERR_INVAL;
-  if (gq_crypto_init () != GQ_OK)
-    return TWIST_ERR_AUTH;
   n = 4;
   memcpy (in + n, label, labellen);
   n += labellen;

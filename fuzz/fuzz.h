@@ -30,6 +30,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* quickstep and foxtrot start no cryptography of their own, and a hash or a
+   cipher fails with NOT_STARTED until it is started, which would leave the
+   harnesses that reach one on their error paths.  A program does it once, before
+   any thread (twist_global_init); so does each harness, ahead of main.  */
+static void fuzz_start (void) __attribute__ ((constructor));
+
+static void
+fuzz_start (void)
+{
+  twist_global_init ();
+}
+
 /* What a harness defines: the function that takes an input, as for
    libFuzzer; and, if it likes, seeds and a dictionary of tokens.  */
 int LLVMFuzzerTestOneInput (const uint8_t *data, size_t size);

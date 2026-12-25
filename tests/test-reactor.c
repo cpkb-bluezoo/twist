@@ -57,20 +57,20 @@ timer_cb (void *user)
 }
 
 static uint64_t
-aux_deadline (void *user, uint64_t now_us)
+aux_deadline (void *user, uint64_t now_ns)
 {
   (void) user;
-  (void) now_us;
-  return 2500ull * 1000ull;
+  (void) now_ns;
+  return twist_clock_ns_of_ms (2500);
 }
 
 static int aux_fired;
 
 static void
-aux_fire (void *user, uint64_t now_us)
+aux_fire (void *user, uint64_t now_ns)
 {
   (void) user;
-  (void) now_us;
+  (void) now_ns;
   aux_fired++;
 }
 

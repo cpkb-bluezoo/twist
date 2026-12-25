@@ -639,7 +639,7 @@ pace (struct twist_sftp_xfer *g, void (*pump) (struct twist_sftp_xfer *))
     return 0;
   if (g->pace_timer != NULL)
     return 1;
-  now = twist_ssh_now_us (g->ssh) / 1000;
+  now = twist_loop_now (e->loop);
   wait = twist_rate_wait (&g->rate, now, g->chunk_max);
   if (wait == 0)
     return 0;

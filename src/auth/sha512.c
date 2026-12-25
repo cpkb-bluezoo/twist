@@ -34,8 +34,6 @@ twist_sha512 (const void *data, size_t len, uint8_t out[64])
 {
   if (out == NULL || (data == NULL && len > 0))
     return TWIST_ERR_INVAL;
-  if (gq_crypto_init () != GQ_OK)
-    return TWIST_ERR_AUTH;
   if (gq_sha512 (data, len, out) != GQ_OK)
     return TWIST_ERR_AUTH;
   return TWIST_OK;
@@ -47,8 +45,6 @@ twist_cmac_aes128 (const uint8_t key[16], const void *data, size_t len,
 {
   if (key == NULL || out == NULL || (data == NULL && len > 0))
     return TWIST_ERR_INVAL;
-  if (gq_crypto_init () != GQ_OK)
-    return TWIST_ERR_AUTH;
   if (gq_cmac_aes128 (key, data, len, out) != GQ_OK)
     return TWIST_ERR_AUTH;
   return TWIST_OK;
