@@ -24,7 +24,7 @@ noinst_HEADERS = check.h http-ev.h feed.h body.h
 PROGRAM_TESTS = test-reactor test-engine test-http test-auth test-asn1 test-ntlm test-spnego test-smb test-smb-session test-smb-xfer test-dns test-resolve test-race test-conn-rate test-conn-out test-push test-fio test-fd test-upload test-relay test-sink test-pause test-fdopt test-route \
 	test-ftp test-mail test-mqtt test-ldap test-ws test-gopher test-rtsp test-dict test-telnet \
 	test-tftp test-file test-tls test-errors test-coding test-ssh \
-	test-quote test-rate test-glob test-vars test-progress test-bar test-meter test-origin test-runtime-threads test-proxyenv test-env test-template test-masque test-threads test-fdtable
+	test-quote test-rate test-glob test-vars test-progress test-bar test-meter test-origin test-runtime-threads test-proxyenv test-env test-resume test-template test-masque test-threads test-fdtable
 ## The tool itself, on local files.
 SCRIPT_TESTS = cli-glob.sh cli-vars.sh cli-progress.sh cli-misc.sh cli-parallel.sh cli-output.sh cli-negate.sh cli-fdio.sh
 TESTS = $(PROGRAM_TESTS) $(SCRIPT_TESTS)
@@ -36,7 +36,7 @@ TESTS = $(PROGRAM_TESTS) $(SCRIPT_TESTS)
 ## socket without that is refused one (check.c), so it fails, and is not
 ## missed.
 LOOPBACK_TESTS = test-engine test-env test-origin test-pause test-progress \
-	test-race test-resolve test-runtime-threads test-smb-xfer test-ssh \
+	test-race test-resolve test-resume test-runtime-threads test-smb-xfer test-ssh \
 	test-telnet test-upload cli-parallel.sh cli-fdio.sh
 
 .PHONY: check-loopback
@@ -92,6 +92,7 @@ test_glob_SOURCES = test-glob.c check.c
 test_vars_SOURCES = test-vars.c check.c
 test_rate_SOURCES = test-rate.c check.c
 test_progress_SOURCES = test-progress.c check.c
+test_resume_SOURCES = test-resume.c check.c
 test_proxyenv_SOURCES = test-proxyenv.c check.c
 test_env_SOURCES = test-env.c check.c
 test_template_SOURCES = test-template.c check.c

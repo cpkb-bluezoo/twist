@@ -351,7 +351,7 @@ usage (void)
          stdout);
   fputs (_("      --fresh-connect     make a new connection, do not take a kept one\n"),
          stdout);
-  fputs (_("  -C, --continue-at N     resume at byte N, or - to find it (sftp, scp, ftp)\n"),
+  fputs (_("  -C, --continue-at N     resume at byte N, or - to find it (sftp, scp, ftp, smb, http)\n"),
          stdout);
   fputs (_("  -l, --list-only         list names only, for a directory (sftp, ftp)\n"),
          stdout);
@@ -2149,10 +2149,20 @@ job_prepare (struct cli_run *run, struct cli_next *next, struct cli_job **out)
     {
       int sends = upload != NULL || (op->has_data && !op->get);
 
-      if (!is_ssh_url (url) && !is_ftp_url (url) && !is_smb_url (url))
+      if (!is_ssh_url (url) && !is_ftp_url (url) && !is_smb_url (url)
+          && !is_http_url (url))
         {
-          diag_code (2, _("--continue-at works for sftp, scp, ftp, ftps and "
-                          "smb only"));
+          diag_code (2, _("--continue-at works for sftp, scp, ftp, ftps, "
+                          "smb, http and https only"));
+          rc = 2;
+          goto fail;
+        }
+      if (sends && is_http_url (url))
+        {
+          /* An upload goes on where the server has got to by a Content-Range
+             on the request; that is not done.  */
+          diag_code (2, _("--continue-at continues a download over http, not "
+                          "an upload"));
           rc = 2;
           goto fail;
         }

@@ -78,6 +78,11 @@ struct twist_http
   int finished;
   int mode;
   int status;
+  /* A download that continues (TWISTOPT_RESUME_FROM): where the Content-Range
+     of the answer starts, or -1 if it has none; and whether the answer has
+     been judged (resume_verdict).  */
+  long long cr_start;
+  int resume_judged;
   int auth_tries;
   int suppress_body;
   /* A request body that the application gives through its read callback: it
@@ -510,6 +515,7 @@ http_park (struct twist_http *h)
 }
 
 static void up_sync (struct twist_http *h);
+static int resume_complete (const struct twist_http *h);
 
 static void
 http_complete (struct twist_http *h, int err)
@@ -533,7 +539,7 @@ http_complete (struct twist_http *h, int err)
       twist_timer_cancel (h->timer);
       h->timer = NULL;
     }
-  if (err == TWIST_OK
+  if (err == TWIST_OK && !resume_complete (h)
       && twist_http_status_result (h->transfer->failonerror, h->status) != TWIST_OK)
     {
       const char *fmt = _("server returned an error: %d");
@@ -940,6 +946,90 @@ on_switch (void *user)
   return 1;
 }
 
+/* Whether this transfer continues a download: it was told where to, and it
+   sends no body and wants one back.  A HEAD continues nothing.  */
+static int
+resuming (const struct twist_transfer *t)
+{
+  const char *m = t->method;
+
+  if (t->resume_from <= 0 || t->nobody || t->postfields != NULL
+      || twist_transfer_has_source (t))
+    return 0;
+  return m == NULL || strcmp (m, "GET") == 0;
+}
+
+/* A response begins: nothing of it has been seen.  */
+static void
+response_begins (struct twist_http *h)
+{
+  h->cr_start = -1;
+  h->resume_judged = 0;
+}
+
+/* The start of a Content-Range value, "bytes A-B/C".  The form that gives
+   only the length of the file, and anything else that does not say where it
+   starts, is -1.  */
+static long long
+content_range_start (const char *v, size_t n)
+{
+  long long a = 0;
+  size_t i = 0;
+
+  if (n < 6 || strncasecmp (v, "bytes ", 6) != 0)
+    return -1;
+  for (i = 6; i < n && v[i] == ' '; i++)
+    ;
+  if (i >= n || v[i] < '0' || v[i] > '9')
+    return -1;
+  for (; i < n && v[i] >= '0' && v[i] <= '9'; i++)
+    {
+      if (a > (long long) 1 << 55)
+        return -1;
+      a = a * 10 + (v[i] - '0');
+    }
+  return i < n && v[i] == '-' ? a : -1;
+}
+
+/* Whether the answer to a request that asked to continue is one that can be
+   continued from: a 206 that starts at the offset.  A 200 is a server that
+   has not done as it was asked, and its body is the whole file.  Any other
+   status is not a verdict (a redirect, a refusal, a 416 are for the code that
+   deals with them), and is let through.  Returns 0 or TWIST_ERR_RANGE.  */
+static int
+resume_verdict (struct twist_http *h)
+{
+  if (!resuming (h->transfer))
+    return 0;
+  if (h->status == 200
+      || (h->status == 206 && h->cr_start != h->transfer->resume_from))
+    return TWIST_ERR_RANGE;
+  return 0;
+}
+
+/* The transfer ends: the server cannot give a part of the file, so what is
+   there already cannot be added to.  */
+static void
+resume_refused (struct twist_http *h)
+{
+  twist_transfer_set_error (h->transfer,
+                            twist_strdup (_("the server did not send the part "
+                                            "of the file that was asked for, "
+                                            "so the download cannot be "
+                                            "continued")));
+  h->decode_err = TWIST_ERR_RANGE;
+  http_complete (h, TWIST_ERR_RANGE);
+}
+
+/* A 416 to a request that asked to continue says there is no more: the file
+   is whole, and the transfer ends well with nothing to write.  Whatever it has
+   for a body is not the file's.  */
+static int
+resume_complete (const struct twist_http *h)
+{
+  return h->status == 416 && resuming (h->transfer);
+}
+
 /* Whether CODE, the answer to a request forwarded to a proxy, is the proxy
    saying it does not forward (405 or 501), to a request that is safe to
    repeat, which has not been repeated.  */
@@ -971,6 +1061,7 @@ on_status (void *user, int code, const char *reason, size_t n)
       return;
     }
   h->status = code;
+  response_begins (h);
   h->transfer->http_code = code;
   h->transfer->http_version_seen = h->peer_minor == 0
                                    ? TWIST_HTTP_VERSION_1_0
@@ -1020,6 +1111,7 @@ on_header (void *user, const char *name, size_t name_len, const char *value,
           int wr;
 
           h->status = code;
+          response_begins (h);
           h->transfer->http_code = code;
           h->transfer->http_version_seen = h->mode == HTTP_H3
                                            ? TWIST_HTTP_VERSION_3
@@ -1054,6 +1146,8 @@ on_header (void *user, const char *name, size_t name_len, const char *value,
         }
       free (copy);
     }
+  else if (name_len == 13 && strncasecmp (name, "content-range", 13) == 0)
+    h->cr_start = content_range_start (value, value_len);
   else if (name_len == 8 && strncasecmp (name, "location", 8) == 0)
     {
       free (h->location);
@@ -1261,6 +1355,7 @@ deliver_body (struct twist_http *h, const uint8_t *data, size_t len)
   if (h->finished)
     return;
   if (!(h->transfer->failonerror && h->status >= 400)
+      && !resume_complete (h)
       && h->transfer->write_cb != NULL && len > 0)
     got = twist_deliver (h->transfer, data, len);
   h->transfer->size_download += got;
@@ -1343,6 +1438,19 @@ on_body (void *user, const uint8_t *data, size_t len)
       twist_ws_receive (h->wsess, data, len);
       return;
     }
+  /* The answer to a request to continue is judged before any of it is taken:
+     a server that sends the whole file is not read to the end.  */
+  if (!h->resume_judged)
+    {
+      h->resume_judged = 1;
+      if (resume_verdict (h) != 0)
+        {
+          resume_refused (h);
+          return;
+        }
+    }
+  if (h->decode_err == TWIST_ERR_RANGE)
+    return;
   /* What came over the wire, before it is decoded.  */
   twist_progress_downloaded (h->transfer, len);
   if (h->decode_err != 0)
@@ -1468,7 +1576,10 @@ request_headers (struct twist_http *h)
           free (cookie);
         }
     }
-  if (transfer->range != NULL)
+  /* A download that continues asks for the rest, whatever else was asked.  */
+  if (resuming (transfer))
+    list = add_header (list, "Range: bytes=%lld-", transfer->resume_from);
+  else if (transfer->range != NULL)
     {
       list = add_header (list, "Range: bytes=%s", transfer->range);
     }
@@ -2669,6 +2780,11 @@ http_message_done (void *user)
   if (h->decode_err != 0)
     {
       http_complete (h, h->decode_err);
+      return;
+    }
+  if (resume_verdict (h) != 0)
+    {
+      resume_refused (h);
       return;
     }
 

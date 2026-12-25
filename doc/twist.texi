@@ -1394,14 +1394,22 @@ An upload adds to the remote file and does not replace it (@code{ftp}: APPE;
 @item -C @var{offset}
 @itemx --continue-at @var{offset}
 Resume at byte @var{offset}, for @code{sftp}, @code{scp}, @code{ftp},
-@code{ftps} and, for downloads only, @code{smb} and @code{smbs}.  Use @samp{-} to find the offset.  A download continues from the end of the file named by
+@code{ftps} and, for downloads only, @code{smb}, @code{smbs}, @code{http} and
+@code{https}.  Use @samp{-} to find the offset.  A download continues from the end of the file named by
 @option{-o} or @option{-O}, which is opened to add to it; with a number the
 file is added to from that byte of the remote file.  An upload with
 @option{-T} skips that many bytes of the local file and adds to the remote
 one at that offset (@code{ftp}: APPE; a download says REST first); with
 @samp{-} the server is asked how big the remote file is (@code{ftp}: SIZE).
 Exits 36 if the remote file is shorter than the offset, or the FTP server
-cannot go on at it.  A refused FTP or IMAP upload exits 25.
+cannot go on at it.  A refused FTP or IMAP upload exits 25.  Over @code{http}
+the request carries @samp{Range: bytes=@var{offset}-}, and replaces
+@option{-r}.  The answer has to be a 206 whose Content-Range starts at the
+offset; a 200, or a 206 that starts elsewhere or says nothing of where, is a
+server that cannot continue, and exits 33 with nothing written.  A 416 means
+there is nothing more to get, so the file is whole: it exits 0 and writes
+nothing, even with @option{-f}.  An upload over @code{http} is refused, with
+exit 2.
 @item -b @var{data}
 @itemx --cookie @var{data}
 Cookie request header.  This is not a cookie jar file.

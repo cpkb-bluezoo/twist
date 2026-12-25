@@ -6,7 +6,10 @@ SCP/SFTP (src/ssh, over foxtrot)
   - Ask foxtrot for the number of requests outstanding in an SFTP client.
     gf_sftp_client_pending is the bytes queued, so twist counts its own (sftp.c
     sent () and inflight).
-  - -C and -T completion of the URL for the schemes other than sftp and scp.
+  - -T with a URL that names a directory adds the file's name for sftp, scp,
+    ftp and http, but not for smb or tftp.  -C works for sftp, scp, ftp, smb
+    and, for a download, http; an upload over http with -C (a Content-Range
+    on the request) is refused.
   - Keyboard-interactive questions that need a person, such as a one-time
     code: twist answers only a single hidden question with the password.  A
     prompt on the terminal would need a way for the application to be asked.
@@ -29,8 +32,6 @@ Misc
     server that takes the connection and does not answer the bind is waited for
     until --max-time.  What curl does for ldap is not known: the curl it was
     compared with has no LDAP.
-  - STARTTLS for ldap (curl has it through OpenLDAP only).  A user name and
-    password for ldap without the s go in the clear.
 
 
 https proxies (src/engine/tunnel.c, masque.c)

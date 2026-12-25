@@ -10,6 +10,12 @@ Version 0.1 - unreleased
     is shown as sent as the socket takes it, and no longer as all sent the
     moment it is handed over, as an upload from a file already was
 
+  * http: -C continues a download over http and https, as for ftp: the request
+    asks for the rest with a Range (in place of -r), and the answer has to be a
+    206 that starts there.  A 200, or a 206 from another place, exits 33 with
+    nothing written; a 416 is a file that is whole and exits 0.  An upload with
+    -C is refused
+
   * smb: the session of a transfer that ended well is kept, logged in with its
     share connected, and the next URL for the same server, user, password and
     share is fetched on it (--forbid-reuse and --fresh-connect as for ssh).

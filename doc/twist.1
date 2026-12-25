@@ -995,7 +995,7 @@ An upload adds to the remote file and does not replace it (ftp: APPE; smb: writt
 .BI \-C ", " \-\-continue\-at " offset"
 Resume at byte
 .IR offset ,
-for sftp, scp, ftp and ftps, and for smb and smbs downloads.
+for sftp, scp, ftp and ftps, and for smb, smbs, http and https downloads.
 Use
 .B \-
 to find the offset.
@@ -1012,6 +1012,13 @@ offset; with
 .B \-
 the server is asked how big the remote file is.
 Exits 36 if the remote file is shorter than the offset.
+Over http the request carries a Range for the rest, in place of
+.BR \-r .
+The answer has to be a 206 that starts at the offset: a 200, or a 206 that
+starts elsewhere, exits 33 with nothing written, and a 416 is a file that is
+whole, which exits 0 even with
+.BR \-f .
+An upload over http is refused (exit 2).
 .TP
 .BI \-b ", " \-\-cookie " data"
 Cookie request header.  This is not a cookie jar file.
