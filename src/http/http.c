@@ -181,6 +181,9 @@ struct twist_http
   /* The connection is to the name DIAL_HOST gives, raced (a proxy, over
      TCP), and not to PEER or ADDRS, which are the origin's.  */
   int dial_by_name;
+  /* The target is reached through a proxy (any kind), which looks its name up;
+     set by prepare_dial.  */
+  int via_proxy;
   char *hdr_line;
   size_t hdr_cap;
   struct twist_coding *coding;
@@ -3300,6 +3303,7 @@ prepare_dial (struct twist_http *h)
     port = h->https_port;
   h->tunnel = 0;
   h->tls_tunnel = 0;
+  h->via_proxy = 0;
   h->masque = 0;
   h->fwd = 0;
   h->tls_hop = 0;
@@ -3333,6 +3337,7 @@ prepare_dial (struct twist_http *h)
       if (plan > 0)
         {
           h->masque = 1;
+          h->via_proxy = 1;
           dial = phost;
           port = pport;
           h->tun_user = puser;
@@ -3359,6 +3364,7 @@ prepare_dial (struct twist_http *h)
           return prc == TWIST_ERR_UNSUPPORTED ? prc : TWIST_ERR_URL;
         }
       kind = route.kind;
+      h->via_proxy = route.role != TWIST_ROUTE_DIRECT;
       /* A proxy that has refused to forward is not asked to again.  */
       if (route.role == TWIST_ROUTE_FORWARD && h->fell_back)
         {
@@ -4134,7 +4140,7 @@ start_attempt (struct twist_http *h)
         h->how = TWIST_DISC_ALPN;
     }
   if ((h->masque || h->mode != HTTP_H3) && h->transfer->url->host != NULL
-      && (h->masque || strcmp (h->dial_host, h->transfer->url->host) != 0))
+      && h->via_proxy)
     {
       if (!h->masque && !h->tls_tunnel)
         {
@@ -4416,6 +4422,24 @@ http_begin (struct twist_http *h)
       svc.addr.family = 4;
       on_resolved (h, TWIST_OK, &svc);
       return;
+    }
+  /* Through a proxy over TCP the proxy looks the target up (SOCKS4 and SOCKS5
+     do it here, from proxy.c, once they are connected to it), and the name may
+     be one that only the proxy knows: it is not asked for here.  Only the
+     proxy's address is needed, and that comes later.  */
+  if (transfer->http_version != TWIST_HTTP_VERSION_3ONLY)
+    {
+      int role = twist_route_role (transfer, url->scheme, 0);
+
+      if (role == TWIST_ROUTE_FORWARD || role == TWIST_ROUTE_TCP_TUNNEL)
+        {
+          struct twist_dns_service svc;
+
+          memset (&svc, 0, sizeof svc);
+          svc.addr.family = 4;
+          on_resolved (h, TWIST_OK, &svc);
+          return;
+        }
     }
   {
     struct twist_dns_sink sink;

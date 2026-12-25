@@ -1253,7 +1253,10 @@ proxy is in brackets.  With @code{socks5h://} and @code{socks4a://} the proxy
 is given the name of the server to look up; with @code{socks5://} and
 @code{socks4://} twist looks it up itself and gives the proxy an address (which
 for SOCKS4, that has no IPv6 address, is an IPv4 one; a name that has none is
-refused).  The user and password of a SOCKS4 proxy are only the user id.  A
+refused).  A name that only the proxy knows is therefore reached through an
+HTTP proxy, whether the request is forwarded or tunnelled, and through
+@code{socks5h://} and @code{socks4a://}.  The user and password of a SOCKS4
+proxy are only the user id.  A
 plain @code{http://} URL through an HTTP proxy is sent to the proxy with its
 user and password as @code{Proxy-Authorization: Basic}, unless a header of that
 name is given with @option{-H}.  For @code{sftp} and

@@ -32,6 +32,8 @@ never go on (MODE is not used).  For a proxy MODE is one of:
   403         (http) refuse CONNECT with 403
   refuse      (socks) refuse the request with code 5
   auth        want the user name pxuser and the password pxpass
+  any         open any tunnel, to the loopback whatever name is asked for: a
+              name that only the proxy knows
 """
 import base64
 import select
@@ -64,6 +66,8 @@ def relay(a, b):
 
 
 def upstream(host, port):
+    if mode == "any":
+        host = "127.0.0.1"
     for res in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
         try:
             u = socket.socket(res[0], res[1], res[2])

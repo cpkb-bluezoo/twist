@@ -1252,6 +1252,62 @@ test_proxy_raced (void)
   unlink (path);
 }
 
+/* The name of an origin that is reached through a proxy is not looked up here:
+   the proxy does it, and it may be a name that only the proxy knows.  Nothing
+   but the proxy is in the hosts file, and the origin's name is under .invalid,
+   which nobody resolves.  The request is answered, as the curl tool's is.  A
+   proxy that has the same name as the origin is reached all the same.  */
+static void
+proxy_get (const char *url, const char *hosts_line, int *result, int *got)
+{
+  struct srv s;
+  struct run r;
+  char path[] = "/tmp/twist-hosts-XXXXXX";
+  int fd = mkstemp (path);
+  FILE *f = fd >= 0 ? fdopen (fd, "w") : NULL;
+  char proxy[64];
+
+  *result = -1;
+  *got = 0;
+  check (f != NULL, "a hosts file");
+  if (f == NULL)
+    return;
+  fputs (hosts_line, f);
+  fclose (f);
+  twist_dns_set_hosts_file (path);
+  check (srv_start (&s, 0, 0) == 0, "server");
+  check (run_open (&r), "runtime");
+  r.t[0] = twist_transfer_new ();
+  snprintf (proxy, sizeof proxy, "http://proxy.test:%d", s.port);
+  twist_transfer_setopt (r.t[0], TWISTOPT_URL, url);
+  twist_transfer_setopt (r.t[0], TWISTOPT_PROXY, proxy);
+  twist_transfer_setopt (r.t[0], TWISTOPT_WRITEFUNCTION, count_body);
+  twist_transfer_setopt (r.t[0], TWISTOPT_WRITEDATA, &r.got[0]);
+  twist_transfer_setopt (r.t[0], TWISTOPT_TIMEOUT_MS, 5000L);
+  run_go (&r, 0);
+  check (run_wait (&r, 1), "the transfer ends");
+  *result = r.job[0].result;
+  *got = (int) r.got[0];
+  run_close (&r, 1);
+  srv_stop (&s);
+  twist_dns_set_hosts_file ("/nonexistent/twist-hosts");
+  unlink (path);
+}
+
+static void
+test_proxy_origin_not_looked_up (void)
+{
+  int result, got;
+
+  proxy_get ("http://no-such-host.invalid:81/x", "127.0.0.1 proxy.test\n",
+             &result, &got);
+  check (result == TWIST_OK && got == 6,
+         "an origin that only the proxy can resolve is reached through it");
+  proxy_get ("http://proxy.test:81/x", "127.0.0.1 proxy.test\n", &result, &got);
+  check (result == TWIST_OK && got == 6,
+         "a proxy with the name of the origin is reached");
+}
+
 static void
 announce (const char *name)
 {
@@ -1394,6 +1450,8 @@ main (void)
   LOOPBACK (test_h2_ping ());
   announce ("test_proxy_raced");
   LOOPBACK (test_proxy_raced ());
+  announce ("test_proxy_origin_not_looked_up");
+  LOOPBACK (test_proxy_origin_not_looked_up ());
   announce ("test_leader_fails");
   LOOPBACK (test_leader_fails ());
   announce ("test_leader_cancelled");

@@ -6,6 +6,11 @@ Please send Twist bug reports to <dog@gnu.org>
 
 Version 0.1 - unreleased
 
+  * http: the name of a target that is reached through an HTTP proxy, or through
+    socks5h:// or socks4a://, is no longer looked up here first.  The proxy
+    looks it up, so a name that only the proxy knows is reached, as with the
+    curl tool; it was status 6 before
+
   * http: the addresses of a proxy that is reached over TCP are raced as an
     origin's are (RFC 8305): the first at once, the next after 250 ms or when
     the attempt before it fails.  The proxy was dialled at its first IPv4
