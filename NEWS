@@ -6,6 +6,12 @@ Please send Twist bug reports to <dog@gnu.org>
 
 Version 0.1 - unreleased
 
+  * smb: the session of a transfer that ended well is kept, logged in with its
+    share connected, and the next URL for the same server, user, password and
+    share is fetched on it (--forbid-reuse and --fresh-connect as for ssh).
+    A kept session that the server closed meanwhile is tried once more on a
+    new one
+
   * sftp and scp: -Q takes the statvfs command (the server's numbers to the
     header output), and scp URLs take -Q commands and --ftp-create-dirs, as
     they are the same transfer; --create-file-mode and --create-dir-mode

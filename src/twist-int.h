@@ -1696,6 +1696,11 @@ void twist_pool_set_discard (struct twist_pool *pool,
                              void (*cb) (void *user, const char *key),
                              void *user);
 int twist_pool_evict_one (struct twist_pool *pool, const char *key);
+/* The key of a kept connection holds a digest of the terms it was made under
+   (who we logged in as, what we trust): add each with twist_terms_add, then
+   twist_terms_digest gives the hex of them, 65 bytes, and frees BUF.  */
+void twist_terms_add (uint8_t **buf, size_t *len, size_t *cap, const char *s);
+int twist_terms_digest (uint8_t *buf, size_t len, char hex[65]);
 int twist_pool_take_payload (struct twist_pool *pool, const char *key,
                              struct twist_connection **out, void **payload);
 int twist_pool_put_idle_payload (struct twist_pool *pool, const char *key,
@@ -2459,6 +2464,15 @@ int twist_smb_session_send (struct twist_smb_session *s, const uint8_t *frame,
                             size_t len, const uint8_t *data, size_t data_len);
 /* Send LOGOFF; the keys are wiped when its response arrives.  */
 int twist_smb_session_logoff (struct twist_smb_session *s);
+/* Whether the session is established and has nothing outstanding: the tree is
+   connected, every request has been answered.  Such a session can be kept for
+   another transfer to the same share.  */
+int twist_smb_session_idle (const struct twist_smb_session *s);
+/* Give the session's callbacks (OPS_USER and UP_USER, which are the users the
+   session was made with) to another owner, or to none (NULL) while it is
+   kept.  */
+void twist_smb_session_rebind (struct twist_smb_session *s, void *ops_user,
+                               void *up_user);
 
 /* The pieces of NTLMv2 that MS-NLMP 4.2.4 gives worked examples of, and the
    text conversion SMB shares: UTF-8 to UTF-16LE, upper-casing Latin, Greek

@@ -439,7 +439,8 @@ A long: non-zero tunnels through an HTTP or https proxy for an @code{http://}
 URL as well, where it would be forwarded; @option{-p}.
 @item TWISTOPT_FORBID_REUSE
 A long: non-zero closes the connection when the transfer is done and does not
-keep it for the next (an HTTP/1.1 connection, an ssh session); @option{--forbid-reuse}.
+keep it for the next (an HTTP/1.1 connection, an ssh session, an smb session);
+@option{--forbid-reuse}.
 @item TWISTOPT_FRESH_CONNECT
 A long: non-zero makes a connection of its own and does not take one that an
 earlier transfer kept; @option{--fresh-connect}.
@@ -1227,7 +1228,8 @@ too, and do not forward it.  Other URLs are tunnelled always (see @option{--prox
 proxy refuses the tunnel the transfer fails.
 @item --forbid-reuse
 Close the connection when the transfer is done and do not keep it for the next:
-an HTTP/1.1 connection, an ssh session.  HTTP/2 and HTTP/3 connections that
+an HTTP/1.1 connection, an ssh session, an smb session.  HTTP/2 and HTTP/3
+connections that
 transfers at the same time share are not affected.
 @item --fresh-connect
 Make a connection of its own and do not take one that an earlier transfer kept
@@ -2518,8 +2520,16 @@ QUIC, on UDP port 443.  The URL is
 segment of the path; the rest is the path in the share, percent-decoded and
 sent as UTF-8 with backslashes for the separators.  An empty share, a NUL, or a
 colon in the path (which would name an alternate data stream) is a malformed
-URL, exit status 3.  Several URLs on a command line are several transfers, each
-on a connection of its own.
+URL, exit status 3.  Several URLs on a command line are several transfers.  A
+transfer that ends well leaves its @code{smb} session, logged in with the share
+connected, to the next URL for the same server, user and share, which is then
+fetched without negotiating or logging in again; a URL for another share, user
+or password, or a session that was idle for two minutes, logs in again, and so
+does @option{--fresh-connect}.  @option{--forbid-reuse} keeps nothing, and a
+transfer that fails does not keep its session.  A session that is let go says
+goodbye (LOGOFF) first.  If the server closed a kept session an instant before
+it was used, the transfer is made again on a new one, once.  @code{smbs}
+sessions are not kept.
 
 @subheading What twist signs in with, and what it will not do
 

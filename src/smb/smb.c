@@ -23,6 +23,7 @@
 #include "gettext.h"
 #include "twist-int.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,8 +119,16 @@ struct twist_smb
   struct twist_smb_session *sess;
   int (*test_send) (void *user, const uint8_t *data, size_t len);
   void *test_user;
+
+  /* Everything from here on is for one transfer: a session that is kept for
+     the next one (smb_park) has it cleared (smb_reset), and the rest, the
+     connection and the session, stays.  */
   int phase;
   int finished;
+  int resumed;			/* The session was a kept one.  */
+  int retrying;			/* It was found closed: begun again.  */
+  unsigned answers;		/* Responses received.  */
+  struct twist_timer *retry;
   char *path;			/* UTF-8, backslashes.  */
   uint8_t fid[16];
   uint64_t size;
@@ -184,11 +193,49 @@ detail (struct twist_smb *x, const char *msg)
     twist_transfer_set_error (x->transfer, twist_strdup (msg));
 }
 
+static int smb_attach_fresh (struct twist_transfer *transfer);
+static int smb_park (struct twist_smb *x);
+
+/* A kept session that was taken and found closed, before the server had
+   answered anything: it hung up an instant before it was taken.  */
+static int
+smb_retryable (const struct twist_smb *x, int err)
+{
+  return x->resumed && !x->retrying && x->answers == 0
+         && (err == TWIST_ERR_CLOSED || err == TWIST_ERR_CONNECT)
+         && x->transfer->loop != NULL && !x->transfer->done;
+}
+
+/* From the loop: the transfer is begun again, on a connection of its own.  */
+static void
+smb_retry_run (void *user)
+{
+  struct twist_smb *x = user;
+  struct twist_transfer *transfer = x->transfer;
+  int rc;
+
+  x->retry = NULL;
+  transfer->state = NULL;
+  transfer->state_free = NULL;
+  twist_smb_free (x);
+  rc = smb_attach_fresh (transfer);
+  if (rc != TWIST_OK && !transfer->done)
+    twist_transfer_finish (transfer, rc);
+}
+
 static void
 smb_complete (struct twist_smb *x, int err)
 {
-  if (x == NULL || x->finished)
+  if (x == NULL || x->finished || x->retrying)
     return;
+  if (err != TWIST_OK && smb_retryable (x, err)
+      && twist_loop_schedule (x->transfer->loop,
+                              twist_loop_now (x->transfer->loop),
+                              smb_retry_run, x, &x->retry) == TWIST_OK)
+    {
+      x->retrying = 1;
+      return;
+    }
   x->finished = 1;
   x->phase = X_DONE;
   twist_transfer_finish (x->transfer, err);
@@ -202,7 +249,7 @@ smb_fail (struct twist_smb *x, int err)
   const struct twist_smb_session_info *info;
   char msg[160];
 
-  if (x->finished)
+  if (x->finished || x->retrying)
     return;
   /* Once everything wanted is written (and, for an upload, the file is
      closed) a failure in the teardown is not the transfer's.  */
@@ -588,6 +635,7 @@ on_header (void *u, const struct twist_smb_header *h)
   struct twist_smb *x = u;
   unsigned i;
 
+  x->answers++;
   x->cur = NULL;
   x->cur_w = -1;
   if (x->phase == X_WRITE && h->command == TWIST_SMB_WRITE)
@@ -1305,7 +1353,9 @@ on_end (void *u, uint64_t off)
       pump (x);
       break;
     case X_CLOSE:
-      send_simple (x, X_TREED);
+      /* Kept for the next URL if it can be; if not, the session ends.  */
+      if (!smb_park (x))
+        send_simple (x, X_TREED);
       break;
     case X_TREED:
       send_simple (x, X_LOGOFF);
@@ -1356,7 +1406,7 @@ twist_smb_receive (struct twist_smb *x, const uint8_t *data, size_t len)
 {
   if (x == NULL || x->sess == NULL)
     return 0;
-  if (x->finished)
+  if (x->finished || x->retrying)
     return len;
   return twist_smb_session_receive (x->sess, data, len);
 }
@@ -1372,7 +1422,8 @@ twist_smb_drained (struct twist_smb *x)
 static void
 smb_write_ready (struct twist_endpoint *ep)
 {
-  twist_smb_drained (ep->user_data);
+  /* Not user_data: that is the pool's while the session is kept.  */
+  twist_smb_drained (ep->write_user);
 }
 
 static void
@@ -1382,6 +1433,7 @@ smb_connected (struct twist_endpoint *ep)
 
   x->ep = ep;
   ep->on_write_ready = smb_write_ready;
+  ep->write_user = x;
   twist_smb_start (x);
 }
 
@@ -1469,14 +1521,13 @@ twist_smb_test_seam (struct twist_smb *x,
   x->test_user = user;
 }
 
-void
-twist_smb_free (void *p)
+/* What a transfer left in X, put away: the parts for one transfer are freed
+   and cleared.  The connection and the session are not touched.  */
+static void
+smb_reset (struct twist_smb *x)
 {
-  struct twist_smb *x = p;
   unsigned i;
 
-  if (x == NULL)
-    return;
   for (i = 0; i < x->nslots; i++)
     free (x->slots[i].buf);
   if (x->up != NULL)
@@ -1486,6 +1537,21 @@ twist_smb_free (void *p)
         twist_upload_free (x->up);
     }
   free (x->wbuf);
+  free (x->path);
+  if (x->retry != NULL)
+    twist_timer_cancel (x->retry);
+  memset ((char *) x + offsetof (struct twist_smb, phase), 0,
+          sizeof *x - offsetof (struct twist_smb, phase));
+}
+
+void
+twist_smb_free (void *p)
+{
+  struct twist_smb *x = p;
+
+  if (x == NULL)
+    return;
+  smb_reset (x);
   twist_smb_session_free (x->sess);
   twist_mail_link_close (&x->link);
   if (x->quic)
@@ -1502,59 +1568,42 @@ twist_smb_free (void *p)
       free (x->qpass);
     }
   free (x->qtmpl);
-  free (x->path);
   free (x);
 }
 
-struct twist_smb *
-twist_smb_new (struct twist_transfer *transfer, int live)
+/* What the URL and the options ask for, in X: the path, and whether it is an
+   upload or a listing.  The share is returned, to log in to, in *SHARE.  On an
+   error X has the reason.  */
+static int
+smb_prepare (struct twist_smb *x, char **share)
 {
-  struct twist_smb *x;
-  struct twist_smb_events up;
-  struct twist_smb_session_ops ops;
-  struct twist_smb_session_config cfg;
-  const char *user, *pass, *sep;
-  char *share = NULL, *domain = NULL, *login = NULL;
+  struct twist_transfer *transfer = x->transfer;
   int dir = 0, rc;
 
-  (void) live;
-  if (transfer == NULL || transfer->url == NULL || transfer->url->host == NULL)
-    return NULL;
-  x = calloc (1, sizeof *x);
-  if (x == NULL)
-    return NULL;
-  x->transfer = transfer;
-  transfer->state = x;
-  transfer->state_free = twist_smb_free;
-  transfer->pause_fn = smb_pause_hook;
-  transfer->resume_fn = smb_resume_hook;
   /* The only way to log in is NTLM, which is MD4, MD5 and RC4, and none of
      them is approved: say so, and do not start, rather than fail the login.  */
   if (twist_fips_active ())
     {
       detail (x, _("SMB logs in with NTLM, which the FIPS profile does not "
                    "allow"));
-      rc = TWIST_ERR_UNSUPPORTED;
-      goto bad;
+      return TWIST_ERR_UNSUPPORTED;
     }
-  rc = take_path (x, &share, &dir);
+  rc = take_path (x, share, &dir);
   if (rc != TWIST_OK)
-    goto bad;
+    return rc;
   x->put = twist_transfer_has_source (transfer) || transfer->postfields != NULL;
   x->cur_w = -1;
   if (dir && x->put)
     {
       detail (x, _("the path names a directory; give the name of the file to "
                    "upload to"));
-      rc = TWIST_ERR_URL;
-      goto bad;
+      return TWIST_ERR_URL;
     }
   x->list = dir || transfer->dirlistonly;
   if (x->list && x->put)
     {
       detail (x, _("a listing cannot be uploaded"));
-      rc = TWIST_ERR_INVAL;
-      goto bad;
+      return TWIST_ERR_INVAL;
     }
   if (x->list)
     {
@@ -1562,8 +1611,7 @@ twist_smb_new (struct twist_transfer *transfer, int live)
         {
           detail (x, _("a range or a resume does not apply to a directory "
                        "listing"));
-          rc = TWIST_ERR_INVAL;
-          goto bad;
+          return TWIST_ERR_INVAL;
         }
       x->list_only = transfer->dirlistonly;
     }
@@ -1572,8 +1620,7 @@ twist_smb_new (struct twist_transfer *transfer, int live)
       if (transfer->range != NULL || transfer->resume_from != 0)
         {
           detail (x, _("a range or a resume does not apply to an upload"));
-          rc = TWIST_ERR_INVAL;
-          goto bad;
+          return TWIST_ERR_INVAL;
         }
       x->append = transfer->append;
       x->make_dirs = transfer->create_missing_dirs;
@@ -1586,6 +1633,34 @@ twist_smb_new (struct twist_transfer *transfer, int live)
       while (pl > 0 && x->path[pl - 1] == '\\')
         x->path[--pl] = 0;
     }
+  return TWIST_OK;
+}
+
+struct twist_smb *
+twist_smb_new (struct twist_transfer *transfer, int live)
+{
+  struct twist_smb *x;
+  struct twist_smb_events up;
+  struct twist_smb_session_ops ops;
+  struct twist_smb_session_config cfg;
+  const char *user, *pass, *sep;
+  char *share = NULL, *domain = NULL, *login = NULL;
+  int rc;
+
+  (void) live;
+  if (transfer == NULL || transfer->url == NULL || transfer->url->host == NULL)
+    return NULL;
+  x = calloc (1, sizeof *x);
+  if (x == NULL)
+    return NULL;
+  x->transfer = transfer;
+  transfer->state = x;
+  transfer->state_free = twist_smb_free;
+  transfer->pause_fn = smb_pause_hook;
+  transfer->resume_fn = smb_resume_hook;
+  rc = smb_prepare (x, &share);
+  if (rc != TWIST_OK)
+    goto bad;
   user = twist_mail_user (transfer);
   pass = twist_mail_pass (transfer);
   if (user == NULL)
@@ -1654,6 +1729,165 @@ bad:
   free (login);
   smb_complete (x, rc);
   return x;
+}
+
+/* ---- keeping the session for the next URL ----
+
+   A transfer that ends well leaves a session that is logged in, with its tree
+   connected and nothing outstanding, and logging in (the negotiation, NTLM,
+   the keys, the tree) is most of the cost of a small one.  So the session is
+   parked in the pool, and the next URL for the same server, user and share,
+   made under the same terms, takes it, and goes straight to its file.  The
+   terms are what let us in: the key holds a digest of the password, and of
+   the proxy and its credentials.  A server that hangs up on an idle session
+   is found out when the session is taken, and the transfer is begun again on
+   a connection of its own (smb_complete).  smbs, which runs over QUIC, is
+   not kept.
+
+   The share is in the key because the tree is the share's; a URL for another
+   share of the same server logs in again.  */
+
+/* The share the URL names, decoded, or NULL.  */
+static char *
+url_share (const char *raw)
+{
+  const char *seg, *slash;
+
+  if (raw == NULL || raw[0] != '/' || raw[1] == 0)
+    return NULL;
+  seg = raw + 1;
+  slash = strchr (seg, '/');
+  if (slash == seg)
+    return NULL;
+  return decode (seg, slash != NULL ? (size_t) (slash - seg) : strlen (seg));
+}
+
+static int
+smb_pool_key (struct twist_transfer *e, char *key, size_t cap)
+{
+  uint8_t *buf = NULL;
+  size_t len = 0, bcap = 0;
+  char hex[65];
+  char *share;
+  const char *user = twist_mail_user (e);
+  int port, n;
+
+  if (e->url == NULL || e->url->host == NULL || e->loop == NULL
+      || user == NULL)
+    return TWIST_ERR_INVAL;
+  share = url_share (e->url->path);
+  if (share == NULL)
+    return TWIST_ERR_INVAL;
+  twist_terms_add (&buf, &len, &bcap, twist_mail_pass (e));
+  /* A connection through one proxy is not one through another, or through the
+     same with other credentials.  */
+  twist_terms_add (&buf, &len, &bcap, twist_transfer_proxy (e));
+  twist_terms_add (&buf, &len, &bcap, e->proxy_userpwd);
+  if (twist_terms_digest (buf, len, hex) != TWIST_OK)
+    {
+      free (share);
+      return TWIST_ERR_NOMEM;
+    }
+  port = e->url->port > 0 ? e->url->port : twist_url_default_port ("smb");
+  n = snprintf (key, cap, "smb|%p|%s|%d|%s|%s|%s", (void *) e->loop,
+                e->url->host, port, user, share, hex);
+  free (share);
+  return n < (int) cap ? TWIST_OK : TWIST_ERR_NOMEM;
+}
+
+/* A kept session that is let go (it has been idle too long, or the pool is
+   being emptied) logs off first, as every session did when it ended, with the
+   connection still open.  Nothing it says in answer is looked at.  */
+static void
+smb_farewell (void *payload, struct twist_connection *conn)
+{
+  struct twist_smb *x = payload;
+
+  if (x == NULL || !twist_smb_session_idle (x->sess))
+    return;
+  x->ep = twist_connection_endpoint (conn);
+  twist_smb_session_rebind (x->sess, x, NULL);
+  twist_smb_session_logoff (x->sess);
+  twist_smb_session_rebind (x->sess, NULL, NULL);
+  x->ep = NULL;
+}
+
+/* Keep the session, if it can be kept.  It can when the transfer has a
+   connection of its own, the session is established with nothing outstanding,
+   and there is a pool.  On success the transfer is done, and the pool has the
+   session.  */
+static int
+smb_park (struct twist_smb *x)
+{
+  struct twist_transfer *e = x->transfer;
+  struct twist_pool *pool;
+  struct twist_connection *conn;
+  char key[1024];
+
+  if (x->quic || x->test_send != NULL || x->ep == NULL
+      || x->link.conn == NULL || e->forbid_reuse
+      || !twist_smb_session_idle (x->sess))
+    return 0;
+  pool = twist_transfer_pool (e);
+  if (pool == NULL || smb_pool_key (e, key, sizeof key) != TWIST_OK)
+    return 0;
+  conn = twist_mail_link_detach (&x->link);
+  if (twist_pool_put_payload (pool, key, conn, x, twist_smb_free) != TWIST_OK)
+    {
+      x->link.conn = conn;
+      return 0;
+    }
+  twist_pool_set_farewell (pool, conn, smb_farewell);
+  /* The pool has it.  What the transfer was is put away, and the session is
+     nobody's until it is taken.  */
+  e->state = NULL;
+  e->state_free = NULL;
+  twist_smb_session_rebind (x->sess, NULL, NULL);
+  x->ep = NULL;
+  smb_reset (x);
+  twist_transfer_finish (e, TWIST_OK);
+  return 1;
+}
+
+/* A session that an earlier transfer kept, for this one, if there is one that
+   was made under the same terms: taken whole, it goes straight to the file.
+   Returns whether it was taken.  */
+static int
+smb_resume (struct twist_transfer *transfer)
+{
+  struct twist_pool *pool = twist_transfer_pool (transfer);
+  struct twist_connection *conn = NULL;
+  struct twist_smb *x = NULL;
+  char key[1024];
+  char *share = NULL;
+  int rc;
+
+  if (pool == NULL || transfer->fresh_connect
+      || smb_pool_key (transfer, key, sizeof key) != TWIST_OK)
+    return 0;
+  if (twist_pool_take_payload (pool, key, &conn, (void **) &x) != TWIST_OK
+      || conn == NULL || x == NULL)
+    return 0;
+  x->transfer = transfer;
+  transfer->state = x;
+  transfer->state_free = twist_smb_free;
+  transfer->pause_fn = smb_pause_hook;
+  transfer->resume_fn = smb_resume_hook;
+  x->resumed = 1;
+  x->ep = twist_connection_endpoint (conn);
+  x->ep->on_write_ready = smb_write_ready;
+  x->ep->write_user = x;
+  twist_mail_link_attach (&x->link, transfer, conn);
+  twist_smb_session_rebind (x->sess, x, x);
+  x->phase = X_LOGIN;
+  x->cur_w = -1;
+  rc = smb_prepare (x, &share);
+  free (share);
+  if (rc != TWIST_OK)
+    smb_complete (x, rc);
+  else
+    open_next (x);
+  return 1;
 }
 
 /* ---- smbs: SMB over QUIC ----
@@ -1812,8 +2046,9 @@ twist_smbs_attach (struct twist_transfer *transfer)
   return transfer->done ? transfer->result : TWIST_OK;
 }
 
-int
-twist_smb_attach (struct twist_transfer *transfer)
+/* A connection and a login of its own.  */
+static int
+smb_attach_fresh (struct twist_transfer *transfer)
 {
   struct twist_smb *x;
   int rc;
@@ -1830,4 +2065,12 @@ twist_smb_attach (struct twist_transfer *transfer)
   else
     twist_mail_link_phase_begin (&x->link);
   return transfer->done ? transfer->result : TWIST_OK;
+}
+
+int
+twist_smb_attach (struct twist_transfer *transfer)
+{
+  if (smb_resume (transfer))
+    return transfer->done ? transfer->result : TWIST_OK;
+  return smb_attach_fresh (transfer);
 }

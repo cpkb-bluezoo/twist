@@ -163,41 +163,11 @@ ssh_complete (struct twist_ssh *s, int err)
    have produced.  So the key holds a hash of every option that decides who
    we are or whom we trust.  */
 
-static void
-terms_add (uint8_t **buf, size_t *len, size_t *cap, const char *s)
-{
-  size_t n = s != NULL ? strlen (s) + 1 : 0;
-
-  if (*len + n + 8 > *cap)
-    {
-      size_t want = (*cap + n + 8) * 2;
-      uint8_t *grown = realloc (*buf, want);
-
-      if (grown == NULL)
-        {
-          *len = (size_t) -1;
-          return;
-        }
-      *buf = grown;
-      *cap = want;
-    }
-  /* A length and a byte for presence, so that fields cannot run together and
-     an empty string is not an absent one.  */
-  (*buf)[(*len)++] = s != NULL;
-  (*buf)[(*len)++] = (uint8_t) (n >> 24);
-  (*buf)[(*len)++] = (uint8_t) (n >> 16);
-  (*buf)[(*len)++] = (uint8_t) (n >> 8);
-  (*buf)[(*len)++] = (uint8_t) n;
-  if (n > 0)
-    memcpy (*buf + *len, s, n);
-  *len += n;
-}
-
 static int
 ssh_pool_key (struct twist_transfer *e, char *key, size_t cap)
 {
-  uint8_t *buf = NULL, d[32];
-  size_t len = 0, bcap = 0, i;
+  uint8_t *buf = NULL;
+  size_t len = 0, bcap = 0;
   char hex[65];
   const char *agent = e->ssh_agent_socket;
   int port;
@@ -206,28 +176,20 @@ ssh_pool_key (struct twist_transfer *e, char *key, size_t cap)
     return TWIST_ERR_INVAL;
   if (agent == NULL)
     agent = twist_getenv_secure ("SSH_AUTH_SOCK");
-  terms_add (&buf, &len, &bcap, ssh_password (e));
-  terms_add (&buf, &len, &bcap, e->sslkey);
-  terms_add (&buf, &len, &bcap, e->keypasswd);
-  terms_add (&buf, &len, &bcap, e->ssh_knownhosts);
-  terms_add (&buf, &len, &bcap, e->ssh_hostpubsha256);
-  terms_add (&buf, &len, &bcap, agent);
-  terms_add (&buf, &len, &bcap, e->verifypeer ? "verify" : "no-verify");
+  twist_terms_add (&buf, &len, &bcap, ssh_password (e));
+  twist_terms_add (&buf, &len, &bcap, e->sslkey);
+  twist_terms_add (&buf, &len, &bcap, e->keypasswd);
+  twist_terms_add (&buf, &len, &bcap, e->ssh_knownhosts);
+  twist_terms_add (&buf, &len, &bcap, e->ssh_hostpubsha256);
+  twist_terms_add (&buf, &len, &bcap, agent);
+  twist_terms_add (&buf, &len, &bcap, e->verifypeer ? "verify" : "no-verify");
   /* A tunnel through one proxy is not one through another, or through the
      same with other credentials: the proxy is part of who the server sees
      and what let us in.  */
-  terms_add (&buf, &len, &bcap, twist_transfer_proxy (e));
-  terms_add (&buf, &len, &bcap, e->proxy_userpwd);
-  if (len == (size_t) -1 || twist_sha256 (buf, len, d) != TWIST_OK)
-    {
-      free (buf);
-      return TWIST_ERR_NOMEM;
-    }
-  if (buf != NULL)
-    memset (buf, 0, len);
-  free (buf);
-  for (i = 0; i < 32; i++)
-    snprintf (hex + 2 * i, 3, "%02x", d[i]);
+  twist_terms_add (&buf, &len, &bcap, twist_transfer_proxy (e));
+  twist_terms_add (&buf, &len, &bcap, e->proxy_userpwd);
+  if (twist_terms_digest (buf, len, hex) != TWIST_OK)
+    return TWIST_ERR_NOMEM;
   port = e->url->port > 0 ? e->url->port : twist_url_default_port ("sftp");
   return snprintf (key, cap, "ssh|%p|%s|%d|%s|%s", (void *) e->loop,
                    e->url->host, port, ssh_user_name (e), hex) < (int) cap

@@ -211,6 +211,26 @@ check "$(is $? 0)" "and has the entries, in the long form"
 t -u "$auth" -l "$url/share/dir" > "$work/out/names.txt"
 check "$(is "$(grep -c '^[ab]\.txt$' "$work/out/names.txt")" 2)" "-l has the names alone"
 
+# ---- One command line, several files ----
+# The URLs of one command line share the session the first one logs in: the
+# second and third are fetched on it, a listing and a file that is not there
+# included, and the file after a refusal is still fetched.
+t -u "$auth" "$url/share/hello.txt" -o "$work/out/r1.txt" \
+  "$url/share/dir/a.txt" -o "$work/out/r2.txt" \
+  "$url/share/dir/" -o "$work/out/r3.txt" \
+  "$url/share/big.bin" -o "$work/out/r4.bin"
+check "$(is $? 0)" "several files on one command line exit 0"
+check "$(same "$work/out/r1.txt" "$work/share/hello.txt")" "the first is the file"
+check "$(same "$work/out/r2.txt" "$work/share/dir/a.txt")" "the second is the file"
+grep -q 'b\.txt' "$work/out/r3.txt"
+check "$(is $? 0)" "the third is the listing"
+check "$(same "$work/out/r4.bin" "$work/share/big.bin")" "and the last is the big file"
+t -u "$auth" "$url/share/hello.txt" -o "$work/out/s1.txt" \
+  "$url/share/not-there.txt" -o /dev/null \
+  "$url/share/dir/b.txt" -o "$work/out/s2.txt"
+check "$(same "$work/out/s2.txt" "$work/share/dir/b.txt")" \
+  "a file after one that was refused is fetched"
+
 # ---- Failures ----
 t -u "$user:not-the-password" "$url/share/hello.txt" -o /dev/null
 check "$(is $? 67)" "a wrong password is exit 67"

@@ -22,6 +22,7 @@
 
 #include "twist-int.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -66,6 +67,61 @@ static int pool_take (struct twist_pool *pool, const char *key,
 static int pool_put (struct twist_pool *pool, const char *key,
                      struct twist_connection *conn, uint64_t now_ms,
                      void *payload, void (*payload_free) (void *), int held);
+
+/* The terms a kept connection was made under, for its key: strings are added
+   one after another, each with its length and whether it is there, so that
+   fields cannot run together and an empty string is not an absent one.
+   *LEN is (size_t) -1 after a failure.  twist_terms_digest turns what was
+   added into the hex of its SHA-256, wipes it and frees it.  */
+void
+twist_terms_add (uint8_t **buf, size_t *len, size_t *cap, const char *s)
+{
+  size_t n = s != NULL ? strlen (s) + 1 : 0;
+
+  if (*len + n + 8 > *cap)
+    {
+      size_t want = (*cap + n + 8) * 2;
+      uint8_t *grown = realloc (*buf, want);
+
+      if (grown == NULL)
+        {
+          *len = (size_t) -1;
+          return;
+        }
+      *buf = grown;
+      *cap = want;
+    }
+  /* A length and a byte for presence, so that fields cannot run together and
+     an empty string is not an absent one.  */
+  (*buf)[(*len)++] = s != NULL;
+  (*buf)[(*len)++] = (uint8_t) (n >> 24);
+  (*buf)[(*len)++] = (uint8_t) (n >> 16);
+  (*buf)[(*len)++] = (uint8_t) (n >> 8);
+  (*buf)[(*len)++] = (uint8_t) n;
+  if (n > 0)
+    memcpy (*buf + *len, s, n);
+  *len += n;
+}
+
+int
+twist_terms_digest (uint8_t *buf, size_t len, char hex[65])
+{
+  uint8_t d[32];
+  size_t i;
+
+  if (len == (size_t) -1 || twist_sha256 (buf != NULL ? buf : d, len, d)
+      != TWIST_OK)
+    {
+      free (buf);
+      return TWIST_ERR_NOMEM;
+    }
+  if (buf != NULL)
+    memset (buf, 0, len);
+  free (buf);
+  for (i = 0; i < 32; i++)
+    snprintf (hex + 2 * i, 3, "%02x", d[i]);
+  return TWIST_OK;
+}
 
 static void
 unlink_slot (struct twist_pool *pool, struct twist_pool_slot *s)

@@ -416,6 +416,22 @@ twist_smb_session_logoff (struct twist_smb_session *s)
   return rc != TWIST_OK ? rc : twist_smb_session_send (s, out, n, NULL, 0);
 }
 
+int
+twist_smb_session_idle (const struct twist_smb_session *s)
+{
+  return s != NULL && s->phase == P_EST && !s->failed && s->nout == 0;
+}
+
+void
+twist_smb_session_rebind (struct twist_smb_session *s, void *ops_user,
+                          void *up_user)
+{
+  if (s == NULL)
+    return;
+  s->ops.user = ops_user;
+  s->up.user = up_user;
+}
+
 /* A transform received: the tag is checked before any of the message is
    given to anything, and the plaintext is left in place.  Returns its offset
    and length in the buffer.  */
