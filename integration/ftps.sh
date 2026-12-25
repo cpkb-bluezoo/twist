@@ -304,6 +304,24 @@ out=$(status $ca "ftps://u:p@127.0.0.1:$port/hello")
 check "$([ "$out" != 0 ] && echo ok)" \
   "TLS 1.2, no ticket: a server that requires reuse refuses it ($out)"
 
+# --ftp-ssl-control: the control connection is TLS already, and the data
+# connection is left clear, with PROT C said; --ssl-reqd with it wins.  A
+# server that will not say yes to PROT C is gone on with: clear is what was
+# asked for.
+start clear good good
+check "$(is "$(get $ca --ftp-ssl-control "ftps://u:p@127.0.0.1:$port/hello")" \
+  "hello over ftps")" "--ftp-ssl-control fetches a file"
+check "$(before clear "cmd PBSZ 0" "cmd PROT C")" "PBSZ 0 before PROT C"
+check "$(has clear "^data plain")" "the data connection is in the clear"
+check "$(is "$(has clear "^cmd PROT P")" "")" "and PROT P is not said"
+start clear2 good good
+check "$(is "$(get $ca --ssl-reqd --ftp-ssl-control "ftps://u:p@127.0.0.1:$port/hello")" \
+  "hello over ftps")" "--ssl-reqd with it fetches a file"
+check "$(has clear2 "^cmd PROT P")" "and the data connection is protected"
+start clearref refuse good
+check "$(is "$(get $ca --ftp-ssl-control "ftps://u:p@127.0.0.1:$port/hello")" \
+  "hello over ftps")" "a server that refuses PROT C is gone on with"
+
 # A server that will not protect it: the file is not fetched in the clear.
 start refuse refuse good
 out=$(get $ca "ftps://u:p@127.0.0.1:$port/hello"; echo "status $?")

@@ -323,6 +323,8 @@ usage (void)
          stdout);
   fputs (_("      --ssl-reqd          the same, and fail if the server will not\n"),
          stdout);
+  fputs (_("      --ftp-ssl-control   ftp: TLS for the login, a clear data connection\n"),
+         stdout);
   fputs (_("      --unix-socket PATH  connect to a Unix socket for http and https\n"),
          stdout);
   fputs (_("      --abstract-unix-socket NAME  the same, in the abstract namespace\n"),
@@ -3066,6 +3068,8 @@ main (int argc, char **argv)
     { "fips", no_argument, NULL, 215 },
     { "create-file-mode", required_argument, NULL, 216 },
     { "create-dir-mode", required_argument, NULL, 217 },
+    { "ftp-ssl-control", no_argument, NULL, 218 },
+    { "no-ftp-ssl-control", no_argument, NULL, NEGATE_BIT | 218 },
     { "dns-order", required_argument, NULL, 8 },
     { "doh-url", required_argument, NULL, 13 },
     { "doh-insecure", no_argument, NULL, 14 },
@@ -3407,6 +3411,9 @@ main (int argc, char **argv)
         case 52:
           op_set_long (op, TWISTOPT_USE_SSL, negate ? (long) TWIST_USE_SSL_NONE
                        : (long) TWIST_USE_SSL_ALL);
+          break;
+        case 218:
+          op_set_long (op, TWISTOPT_FTP_SSL_CONTROL, negate ? 0L : 1L);
           break;
         case 49:
         case 50:

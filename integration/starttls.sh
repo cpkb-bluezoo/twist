@@ -455,6 +455,42 @@ for p in smtp imap pop3 ftp; do
   check "$(is $rc 0)" "$p: --ssl against a server that offers TLS works ($rc: $out)"
   check "$(has $log 'tls LOGIN .*alice/secret')" "$p: and upgrades"
 
+    # ftp only: --ftp-ssl-control, TLS for the login and a clear data connection.
+  if [ $p = ftp ]; then
+    start ftp normal
+    run ftp --ftp-ssl-control $ca
+    check "$(is $rc 0)" "ftp: --ftp-ssl-control works ($rc: $out)"
+    check "$(worked ftp)" "ftp: and the transfer is whole"
+    check "$(has $log 'tls LOGIN .*alice/secret')" "ftp: the login came encrypted"
+    check "$(lacks $log 'clear LOGIN')" "ftp: and none in the clear"
+    check "$(has $log 'tls PROT C')" "ftp: PROT C is said"
+    check "$(has $log 'DATA clear')" "ftp: the data connection is clear"
+    check "$(lacks $log 'DATA protected')" "ftp: and not protected"
+
+    # --ssl or --ssl-reqd with it, in either order: protected, as without it.
+    for o in "--ssl-reqd --ftp-ssl-control" "--ftp-ssl-control --ssl" \
+             "--ssl --ftp-ssl-control"; do
+      start ftp normal
+      run ftp $o $ca
+      check "$(is $rc 0)" "ftp: $o works ($rc: $out)"
+      check "$(has $log 'DATA protected')" "ftp: $o: the data connection is protected"
+    done
+
+    # Required: a server that does not offer TLS, or refuses it, ends it (64).
+    for m in nooffer refuse; do
+      start ftp $m
+      run ftp --ftp-ssl-control $ca
+      check "$(is $rc 64)" "ftp: --ftp-ssl-control, server $m: status 64 ($rc)"
+      check "$(lacks $log 'LOGIN')" "ftp: and no login is sent"
+    done
+
+    # Turned off again.
+    start ftp normal
+    run ftp --ftp-ssl-control --no-ftp-ssl-control $ca
+    check "$(is $rc 67)" "ftp: --no-ftp-ssl-control turns it off ($rc)"
+    check "$(lacks $log 'AUTH')" "ftp: and no upgrade is asked for"
+  fi
+
   # Not asked for: nothing is upgraded, though it is offered, and this server
   # takes no login in the clear.
   start $p normal

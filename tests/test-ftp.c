@@ -658,9 +658,132 @@ test_ftp_auth_tls (void)
   }
 }
 
+/* --ftp-ssl-control: the control connection is encrypted (required, as with
+   --ssl-reqd) and the data connection is not: PBSZ 0 and PROT C are sent, and
+   the transfer goes on with nothing protected.  Asked for with --ssl or
+   --ssl-reqd as well, the data connection is protected as well: the stronger
+   wins.  A server that will not say yes to PBSZ or PROT C is gone on with,
+   since the clear data connection is what was asked for.  */
+static twist_transfer *
+control_transfer (const char *url, long use_ssl, long control, struct twist_ftp **f)
+{
+  twist_transfer *transfer = twist_transfer_new ();
+
+  check (twist_url_parse_int (url, &transfer->url) == TWIST_OK, "control url");
+  check (twist_transfer_setopt (transfer, TWISTOPT_USE_SSL, use_ssl) == TWIST_OK,
+         "control: use ssl");
+  check (twist_transfer_setopt (transfer, TWISTOPT_FTP_SSL_CONTROL, control)
+         == TWIST_OK, "control: the option");
+  *f = twist_ftp_new (transfer, 0);
+  check (*f != NULL, "control handle");
+  return transfer;
+}
+
+static void
+test_ftp_ssl_control (void)
+{
+  size_t splits[2] = { 1, 200 };
+  size_t k;
+
+  for (k = 0; k < 2; k++)
+    {
+      size_t split = splits[k];
+      struct twist_ftp *f;
+      twist_transfer *transfer;
+
+      /* ftp: AUTH TLS is required, the login is encrypted, the data is clear.  */
+      transfer = control_transfer ("ftp://alice:secret@127.0.0.1/f.txt",
+                                   TWIST_USE_SSL_NONE, 1, &f);
+      feed_session (f, "220 ready\r\n", split);
+      check (strcmp (twist_ftp_command (f), "AUTH TLS\r\n") == 0,
+             "control: AUTH TLS is asked for");
+      feed_session (f, "234 go\r\n", split);
+      twist_ftp_tls_done (f);
+      check (strcmp (twist_ftp_command (f), "USER alice\r\n") == 0,
+             "control: the login comes after the handshake");
+      feed_session (f, "331 need pass\r\n230 ok\r\n", split);
+      check (strcmp (twist_ftp_command (f), "PBSZ 0\r\n") == 0,
+             "control: PBSZ 0 follows the login");
+      feed_session (f, "200 PBSZ=0\r\n", split);
+      check (strcmp (twist_ftp_command (f), "PROT C\r\n") == 0,
+             "control: and PROT C, not PROT P");
+      feed_session (f, "200 PROT now Clear\r\n", split);
+      check (!twist_ftp_data_protected (f), "control: the data is not protected");
+      check (strcmp (twist_ftp_command (f), "TYPE I\r\n") == 0 && !transfer->done,
+             "control: and the transfer goes on");
+      twist_transfer_free (transfer);
+
+      /* AUTH TLS refused: required, so it is the end.  */
+      transfer = control_transfer ("ftp://alice:secret@127.0.0.1/f.txt",
+                                   TWIST_USE_SSL_NONE, 1, &f);
+      feed_session (f, "220 ready\r\n534 no\r\n", split);
+      check (transfer->done && transfer->result == TWIST_ERR_USE_SSL
+             && strcmp (twist_ftp_command (f), "AUTH TLS\r\n") == 0,
+             "control: a server without TLS ends the transfer, no USER sent");
+      twist_transfer_free (transfer);
+
+      /* ftps: the control connection is encrypted already.  */
+      transfer = control_transfer ("ftps://127.0.0.1/f.txt", TWIST_USE_SSL_NONE, 1, &f);
+      feed_session (f, "220 ready\r\n230 in\r\n200 ok\r\n", split);
+      check (strcmp (twist_ftp_command (f), "PROT C\r\n") == 0,
+             "control: ftps sends PROT C too");
+      feed_session (f, "200 ok\r\n", split);
+      check (!twist_ftp_data_protected (f)
+             && strcmp (twist_ftp_command (f), "TYPE I\r\n") == 0,
+             "control: ftps has a clear data connection");
+      twist_transfer_free (transfer);
+
+      /* A server that will not take PBSZ or PROT C: it is what was wanted.  */
+      transfer = control_transfer ("ftps://127.0.0.1/f.txt", TWIST_USE_SSL_NONE, 1, &f);
+      feed_session (f, "220 ready\r\n230 in\r\n", split);
+      feed_session (f, "500 what\r\n", split);
+      check (!transfer->done && !twist_ftp_data_protected (f)
+             && strcmp (twist_ftp_command (f), "TYPE I\r\n") == 0,
+             "control: PBSZ refused is gone on without");
+      twist_transfer_free (transfer);
+      transfer = control_transfer ("ftps://127.0.0.1/f.txt", TWIST_USE_SSL_NONE, 1, &f);
+      feed_session (f, "220 ready\r\n230 in\r\n200 ok\r\n", split);
+      feed_session (f, "534 no\r\n", split);
+      check (!transfer->done && !twist_ftp_data_protected (f)
+             && strcmp (twist_ftp_command (f), "TYPE I\r\n") == 0,
+             "control: PROT C refused is gone on without");
+      twist_transfer_free (transfer);
+
+      /* --ssl or --ssl-reqd as well: the data connection is protected.  */
+      transfer = control_transfer ("ftps://127.0.0.1/f.txt", TWIST_USE_SSL_TRY, 1, &f);
+      feed_session (f, "220 ready\r\n230 in\r\n200 ok\r\n", split);
+      check (strcmp (twist_ftp_command (f), "PROT P\r\n") == 0,
+             "control: with --ssl, PROT P");
+      twist_transfer_free (transfer);
+      transfer = control_transfer ("ftps://127.0.0.1/f.txt", TWIST_USE_SSL_ALL, 1, &f);
+      feed_session (f, "220 ready\r\n230 in\r\n200 ok\r\n", split);
+      check (strcmp (twist_ftp_command (f), "PROT P\r\n") == 0,
+             "control: with --ssl-reqd, PROT P");
+      twist_transfer_free (transfer);
+
+      /* Off: ftp is as it was.  */
+      transfer = control_transfer ("ftp://alice:secret@127.0.0.1/f.txt",
+                                   TWIST_USE_SSL_NONE, 0, &f);
+      feed_session (f, "220 ready\r\n", split);
+      check (strcmp (twist_ftp_command (f), "USER alice\r\n") == 0,
+             "control: off, AUTH TLS is not sent");
+      twist_transfer_free (transfer);
+    }
+  {
+    twist_transfer *transfer = twist_transfer_new ();
+
+    check (twist_transfer_setopt (transfer, TWISTOPT_FTP_SSL_CONTROL, 2L)
+           == TWIST_ERR_INVAL, "control: 2 is not a value");
+    check (twist_transfer_setopt (transfer, TWISTOPT_FTP_SSL_CONTROL, -1L)
+           == TWIST_ERR_INVAL, "control: nor is -1");
+    twist_transfer_free (transfer);
+  }
+}
+
 int
 main (void)
 {
+  test_ftp_ssl_control ();
   test_ftp_parser ();
   test_ftp_session ();
   test_ftp_upload ();

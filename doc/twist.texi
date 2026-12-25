@@ -327,6 +327,15 @@ clear if the server cannot, and @code{ALL} ends the transfer with
 @code{TWIST_ERR_USE_SSL} if it cannot.  The upgrade comes before the login.
 @xref{Explicit TLS}.  Other schemes ignore it, and any other value is
 @code{TWIST_ERR_INVAL}.
+@item TWISTOPT_FTP_SSL_CONTROL
+A long, 0 or 1 (the default is 0): for @code{ftp} and @code{ftps}, the control
+connection is encrypted and the data connection is not.  For @code{ftp},
+@code{AUTH TLS} is required, as @code{TWIST_USE_SSL_ALL} requires it, and
+@code{PBSZ 0} and @code{PROT C} are sent where @code{PROT P} is for a protected
+data connection.  What is transferred, and the names in a listing, go in the
+clear.  It has no effect if @code{TWISTOPT_USE_SSL} is @code{TWIST_USE_SSL_TRY}
+or @code{TWIST_USE_SSL_ALL}, which ask for the data connection to be protected
+too.  Any other value is @code{TWIST_ERR_INVAL}.
 @item TWISTOPT_UNIX_SOCKET
 A string: the path of a Unix socket to connect to in place of the host and port
 of the URL, for @code{http}, @code{https}, @code{ws} and @code{wss}.  The URL
@@ -1321,6 +1330,15 @@ the upgrade.  @option{--ftp-ssl} is the same.  Reset by @option{--next}.
 @item --ssl-reqd
 The same, and exit status 64 if the server will not.  @option{--ftp-ssl-reqd}
 is the same.  Reset by @option{--next}.
+@item --ftp-ssl-control
+For @code{ftp} and @code{ftps}: require TLS for the control connection, and so
+for the login, and send the data in the clear (@code{PBSZ 0} and @code{PROT C}),
+for the speed of it.  The connection to an @code{ftp} server is upgraded with
+@code{AUTH TLS} as with @option{--ssl-reqd}, and exit status 64 is the result if
+the server will not.  The file, or the listing with the names in it, is
+readable by whoever is on the path.  @option{--ssl} and @option{--ssl-reqd}, in
+either order, win: the data connection is then protected too.
+@option{--no-ftp-ssl-control} turns it off.  Reset by @option{--next}.
 @item --unix-socket @var{path}
 Connect to the Unix socket @var{path} in place of the host and port of the URL,
 for @code{http}, @code{https}, @code{ws} and @code{wss}.  The URL still gives
@@ -1773,7 +1791,9 @@ is upgraded with @code{AUTH TLS} only when @option{--ssl} or
 data connection is protected as well (RFC 4217): after login twist sends @code{PBSZ 0} and @code{PROT P},
 runs TLS on each data connection, and checks the server against the host
 of the URL as it does the control connection (@option{-k} turns both
-off).  The data connection resumes the TLS session of the control
+off).  With @option{--ftp-ssl-control} the data connection is left in the clear
+instead (@code{PBSZ 0} and @code{PROT C}), with TLS required on the control
+connection alone.  The data connection resumes the TLS session of the control
 connection when the server gave a ticket for it, since servers commonly
 insist on that: with TLS 1.3, and with TLS 1.2 (RFC 5077 tickets; twist
 does not resume by session identifier).  A server that gave no ticket gets a

@@ -74,7 +74,7 @@ device or a directory is refused with exit 37, and is not waited on.
 takes part of the file.
 .TP
 .B ftp, ftps
-Downloads a file, or lists a directory when the URL path ends in a slash.  \fBftps\fR is TLS from the first byte (port 990), and its data connection is protected too (PBSZ 0 and PROT P), resuming the session of the control connection; a server that will not protect it ends the transfer with status 35.  \fBftp\fR is upgraded with AUTH TLS only when \fB\-\-ssl\fR or \fB\-\-ssl\-reqd\fR asks, and its data connection is then protected the same way.
+Downloads a file, or lists a directory when the URL path ends in a slash.  \fBftps\fR is TLS from the first byte (port 990), and its data connection is protected too (PBSZ 0 and PROT P), resuming the session of the control connection; a server that will not protect it ends the transfer with status 35.  \fBftp\fR is upgraded with AUTH TLS only when \fB\-\-ssl\fR or \fB\-\-ssl\-reqd\fR asks, and its data connection is then protected the same way.  \fB\-\-ftp\-ssl\-control\fR leaves the data connection in the clear (PROT C), with TLS required on the control connection alone.
 .TP
 .B gopher, gophers
 Sends the selector from the URL and writes the reply until the server closes.
@@ -928,6 +928,21 @@ See
 The same, and exit status 64 if the server will not.
 .B \-\-ftp\-ssl\-reqd
 is the same.  Reset by
+.BR \-\-next .
+.TP
+.B \-\-ftp\-ssl\-control
+For ftp and ftps: require TLS for the control connection, and so for the login,
+and send the data in the clear (PBSZ 0 and PROT C).  An ftp server is upgraded
+with AUTH TLS as with
+.BR \-\-ssl\-reqd ,
+and exit status 64 is the result if it will not.  What is transferred, and the
+names in a listing, can be read by whoever is on the path.
+.B \-\-ssl
+or
+.BR \-\-ssl\-reqd ,
+in either order, win: the data connection is then protected too.
+.B \-\-no\-ftp\-ssl\-control
+turns it off.  Reset by
 .BR \-\-next .
 .TP
 .BI \-U ", " \-\-proxy\-user " user:password"

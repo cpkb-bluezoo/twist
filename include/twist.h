@@ -461,7 +461,16 @@ enum twist_opt
      TWISTOPT_CREATE_MISSING_DIRS or a mkdir quote command (default 0755).  The
      server's umask may take bits away.  Anything else is TWIST_ERR_INVAL.  */
   TWISTOPT_NEW_FILE_PERMS = 88,
-  TWISTOPT_NEW_DIRECTORY_PERMS = 89
+  TWISTOPT_NEW_DIRECTORY_PERMS = 89,
+  /* A long, 0 or 1 (default 0): for ftp and ftps, the control connection is
+     encrypted and the data connection is not: AUTH TLS is required for ftp, as
+     TWIST_USE_SSL_ALL requires it, and PBSZ 0 and PROT C are sent where
+     TWISTOPT_USE_SSL's PROT P is.  The data of a transfer then goes in the
+     clear, and so do the names of the files in a listing.  Ignored if
+     TWISTOPT_USE_SSL is TWIST_USE_SSL_TRY or TWIST_USE_SSL_ALL, which ask for
+     the data connection to be protected as well.  Any other value is
+     TWIST_ERR_INVAL.  */
+  TWISTOPT_FTP_SSL_CONTROL = 90
 };
 
 /* Options of a runtime (twist_runtime_setopt).  */

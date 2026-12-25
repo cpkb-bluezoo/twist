@@ -173,6 +173,7 @@ struct twist_transfer
   int unix_abstract;
   /* TWISTOPT_USE_SSL.  */
   int use_ssl;
+  int ftp_ssl_control;		/* TWISTOPT_FTP_SSL_CONTROL.  */
   int http_version;
   /* TWISTOPT_TLS_MIN_VERSION and TWISTOPT_TLS_MAX_VERSION; 0 is not set.  */
   int tls_min;

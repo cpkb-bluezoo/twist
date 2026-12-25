@@ -399,6 +399,16 @@ twist_transfer_setopt (twist_transfer *transfer, int opt, ...)
           transfer->use_ssl = (int) how;
       }
       break;
+    case TWISTOPT_FTP_SSL_CONTROL:
+      {
+        long on = va_arg (ap, long);
+
+        if (on != 0 && on != 1)
+          rc = TWIST_ERR_INVAL;
+        else
+          transfer->ftp_ssl_control = (int) on;
+      }
+      break;
     case TWISTOPT_TELNETOPTIONS:
       transfer->telnet_options = va_arg (ap, struct twist_slist *);
       break;

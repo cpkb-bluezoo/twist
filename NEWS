@@ -6,6 +6,12 @@ Please send Twist bug reports to <dog@gnu.org>
 
 Version 0.1 - unreleased
 
+  * ftp, ftps: --ftp-ssl-control (TWISTOPT_FTP_SSL_CONTROL) requires TLS for the
+    control connection and leaves the data connection clear (PBSZ 0 and PROT
+    C), for the speed of it; ftp is upgraded with AUTH TLS as --ssl-reqd does.
+    --ssl or --ssl-reqd with it, in either order, protects the data as well,
+    as the curl tool does
+
   * http: a coded body (gzip, deflate, br) that the application cannot take
     as fast as it decodes no longer ends the transfer with a write error.
     The decoder stops when the application's callback is full and keeps the

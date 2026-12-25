@@ -103,6 +103,10 @@ struct twist_ftp
   int ctrl_tls;
   /* The server has agreed to PROT P: the data connection runs TLS.  */
   int prot_p;
+  /* --ftp-ssl-control: the control connection is encrypted and the data
+     connection is asked to be clear (PROT C).  Not with --ssl or --ssl-reqd,
+     which ask for it protected.  */
+  int data_clear;
   /* The handshake on the data connection is done, and the server has been
      verified as for the control connection.  */
   int data_secure;
@@ -760,7 +764,9 @@ ftp_phase_fail (void *user, int err)
 
 /* The login is done.  On ftps the data connection is protected before
    anything is transferred (RFC 4217): PBSZ 0, then PROT P.  Left at the
-   default, PROT C, the password would be encrypted and the file not.  */
+   default, PROT C, the password would be encrypted and the file not.  With
+   --ftp-ssl-control that is what is wanted, and PROT C is said, so that the
+   server has it from us and not from its default.  */
 static void
 ftp_logged_in (struct twist_ftp *f)
 {
@@ -1011,22 +1017,32 @@ ftp_on_reply (void *user, int code, int final, const char *text, size_t len)
       ftp_logged_in (f);
       return;
     case FTP_PBSZ:
-      if (code / 100 != 2)
+      if (code / 100 != 2 && !f->data_clear)
         {
           ftp_protect_refused (f);
+          return;
+        }
+      if (code / 100 != 2)
+        {
+          /* A clear data connection is what was asked for, and is what a
+             server that will not say otherwise has.  */
+          ftp_up (f);
+          f->state = FTP_TYPE;
+          if (ftp_send (f, "TYPE I\r\n") != TWIST_OK)
+            ftp_complete (f, TWIST_ERR_PROTOCOL);
           return;
         }
       f->state = FTP_PROT;
-      if (ftp_send (f, "PROT P\r\n") != TWIST_OK)
+      if (ftp_send (f, f->data_clear ? "PROT C\r\n" : "PROT P\r\n") != TWIST_OK)
         ftp_complete (f, TWIST_ERR_PROTOCOL);
       return;
     case FTP_PROT:
-      if (code / 100 != 2)
+      if (code / 100 != 2 && !f->data_clear)
         {
           ftp_protect_refused (f);
           return;
         }
-      f->prot_p = 1;
+      f->prot_p = !f->data_clear;
       ftp_up (f);
       f->state = FTP_TYPE;
       if (ftp_send (f, "TYPE I\r\n") != TWIST_OK)
@@ -1618,6 +1634,14 @@ twist_ftp_new (struct twist_transfer *transfer, int live)
                     && strcmp (transfer->url->scheme, "ftps") == 0;
   f->ctrl_tls = f->implicit_tls;
   f->use_ssl = f->implicit_tls ? TWIST_USE_SSL_NONE : transfer->use_ssl;
+  if (transfer->ftp_ssl_control && transfer->use_ssl == TWIST_USE_SSL_NONE)
+    {
+      /* TLS on the control connection is required, as --ssl-reqd requires it
+         (and ftps has it), and the data connection is not protected.  */
+      f->data_clear = 1;
+      if (!f->implicit_tls)
+        f->use_ssl = TWIST_USE_SSL_ALL;
+    }
   prepare_arg (f);
   memset (&ev, 0, sizeof ev);
   ev.user = f;

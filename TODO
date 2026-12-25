@@ -23,7 +23,12 @@ FTPS (src/ftp/ftp.c)
   - Session reuse needs a TLS 1.3 ticket from the control connection.  Against
     a TLS 1.2 server, or one that gave none, the data connection does a full
     handshake, and a server that requires reuse then refuses it.
-  - No CCC, and no PROT C or PROT S choice: PROT P or nothing.
+  - No CCC (--ftp-ssl-ccc and --ftp-ssl-ccc-mode): the connection layer cannot
+    end TLS on a live connection and go on in the clear on the same socket
+    (close_notify, the peer's reply in curl's active mode, and the bytes
+    already read), which is a change to it and to the TLS glue, not to the FTP
+    handler.  PROT S and E are not offered: RFC 4217 defines only Clear (PROT C,
+    --ftp-ssl-control) and Private for TLS.
 
 
 Misc
