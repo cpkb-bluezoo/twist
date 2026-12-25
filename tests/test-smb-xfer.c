@@ -50,6 +50,7 @@ struct scen
   int short_reads;		/* Answer half of what is asked.  */
   int reorder;			/* Answer the reads that are waiting backwards.  */
   uint32_t create_status;	/* An error for the CREATE.  */
+  const char *fail_name;	/* ... of a file with this in its name only.  */
   uint32_t size;
   struct srv_opts o;
 };
@@ -331,7 +332,8 @@ handle (struct tx *z, const uint8_t *f, size_t n)
             if (disp == 3 || disp == 5)
               eof = z->store_len;
           }
-        if (z->sc.create_status != 0)
+        if (z->sc.create_status != 0
+            && (z->sc.fail_name == NULL || strstr (name, z->sc.fail_name)))
           {
             body_error (&r, 5, z->sc.create_status, id);
             srv_seal (&z->srv, &r);
@@ -1887,36 +1889,52 @@ test_reuse_closed_as_taken (void)
   twist_smb_set_test_rnd (NULL);
 }
 
-/* A transfer that fails ends its session (it is not kept: what it left on the
-   server is not known), and the next one logs in again and works.  */
+/* A transfer that the server refused for what it is (the file is not there, it
+   is a directory, it is not allowed, it is in use) leaves a session that is as
+   good as before: nothing is open on it.  It is kept, and the next URL works on
+   it with no new login.  A status that is not about a file is not understood,
+   and what the server did with the request is not known: that session ends.  */
 static void
-test_reuse_after_missing (void)
+reuse_after_refusal (uint32_t status, int kept)
 {
   struct rsrv rs;
   struct twist_runtime *runtime;
   struct twist_transfer *t;
   struct scen sc = rs_scen ();
+  char what[96];
 
   rs_calls = 0;
   twist_smb_set_test_rnd (&rs_rnd);
-  sc.create_status = 0xC0000034u;
+  sc.create_status = status;
+  sc.fail_name = "gone";
   check (rs_start (&rs, sc) == 0, "server");
   runtime = twist_runtime_new ();
   t = rs_transfer ("user", "Password");
-  check (rs_get (runtime, t, &rs, "/share/gone.bin") != TWIST_OK,
-         "a file that is not there");
+  snprintf (what, sizeof what, "status 0x%08x is refused", (unsigned) status);
+  check (rs_get (runtime, t, &rs, "/share/gone.bin") != TWIST_OK, what);
   check (rs_accepted (&rs) == 1, "one connection");
-  check (twist_pool_count (runtime->pool) == 0, "which is not kept");
-  pthread_mutex_lock (&rs.mu);
-  rs.sc.create_status = 0;
-  pthread_mutex_unlock (&rs.mu);
+  snprintf (what, sizeof what, "status 0x%08x: the session %s", (unsigned) status,
+            kept ? "is kept" : "is not kept");
+  check (twist_pool_count (runtime->pool) == (kept ? 1 : 0), what);
+  snprintf (what, sizeof what, "status 0x%08x: the next one %s", (unsigned) status,
+            kept ? "uses it" : "logs in again and works");
   check (rs_get (runtime, t, &rs, "/share/there.bin") == TWIST_OK
-         && rs_is_file () && rs_accepted (&rs) == 2,
-         "the next one logs in again and works");
+         && rs_is_file () && rs_accepted (&rs) == (kept ? 1 : 2), what);
   twist_transfer_free (t);
   twist_runtime_free (runtime);
   rs_stop (&rs);
   twist_smb_set_test_rnd (NULL);
+}
+
+static void
+test_reuse_after_refusal (void)
+{
+  reuse_after_refusal (0xC0000034u, 1);	/* OBJECT_NAME_NOT_FOUND */
+  reuse_after_refusal (0xC000003Au, 1);	/* OBJECT_PATH_NOT_FOUND */
+  reuse_after_refusal (0xC00000BAu, 1);	/* FILE_IS_A_DIRECTORY */
+  reuse_after_refusal (0xC0000022u, 1);	/* ACCESS_DENIED */
+  reuse_after_refusal (0xC0000043u, 1);	/* SHARING_VIOLATION */
+  reuse_after_refusal (0xC0000001u, 0);	/* UNSUCCESSFUL: not understood */
 }
 
 int
@@ -1940,6 +1958,6 @@ main (void)
   LOOPBACK (test_reuse_kinds ());
   LOOPBACK (test_reuse_hung_up ());
   LOOPBACK (test_reuse_closed_as_taken ());
-  LOOPBACK (test_reuse_after_missing ());
+  LOOPBACK (test_reuse_after_refusal ());
   return tests_finish ();
 }

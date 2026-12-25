@@ -127,6 +127,8 @@ struct twist_smb
   int finished;
   int resumed;			/* The session was a kept one.  */
   int retrying;			/* It was found closed: begun again.  */
+  int refused;			/* The server refused the file; see on_error.  */
+  int refusal;			/* And the result of the transfer is this.  */
   unsigned answers;		/* Responses received.  */
   struct twist_timer *retry;
   char *path;			/* UTF-8, backslashes.  */
@@ -194,7 +196,7 @@ detail (struct twist_smb *x, const char *msg)
 }
 
 static int smb_attach_fresh (struct twist_transfer *transfer);
-static int smb_park (struct twist_smb *x);
+static int smb_park (struct twist_smb *x, int result);
 
 /* A kept session that was taken and found closed, before the server had
    answered anything: it hung up an instant before it was taken.  */
@@ -724,6 +726,7 @@ on_error (void *u, uint32_t status, unsigned ctx, uint32_t n)
 {
   struct twist_smb *x = u;
   int err = TWIST_ERR_PROTOCOL;
+  int about_file = 0;
 
   (void) ctx;
   (void) n;
@@ -744,10 +747,12 @@ on_error (void *u, uint32_t status, unsigned ctx, uint32_t n)
     case 0xC000000Fu:		/* NO_SUCH_FILE */
     case 0xC00000BAu:		/* FILE_IS_A_DIRECTORY */
       err = TWIST_ERR_FILE;
+      about_file = 1;
       break;
     case SMB_STATUS_ACCESS_DENIED:
     case 0xC0000043u:		/* SHARING_VIOLATION */
       err = TWIST_ERR_FILE;
+      about_file = 1;
       x->transfer->proto_status = 9;
       break;
     case SMB_STATUS_END_OF_FILE:
@@ -772,6 +777,16 @@ on_error (void *u, uint32_t status, unsigned ctx, uint32_t n)
               (unsigned) status);
     detail (x, msg);
   }
+  /* A file that cannot be opened has not been: nothing is open on the session
+     and nothing is outstanding on it, so it is as good as it was.  Whether it
+     can be kept is for the end of this message (on_end), where a session that
+     has finished a transfer is put away.  */
+  if (about_file && (x->phase == X_OPEN || x->phase == X_MKDIR))
+    {
+      x->refused = 1;
+      x->refusal = err;
+      return TWIST_OK;
+    }
   smb_complete (x, err);
   return TWIST_OK;
 }
@@ -1296,6 +1311,14 @@ on_end (void *u, uint64_t off)
   (void) off;
   if (x->finished)
     return TWIST_OK;
+  if (x->refused)
+    {
+      /* The file was refused (on_error): the transfer failed, and the session
+         is fit for another.  If it cannot be kept it ends as any failure.  */
+      if (!smb_park (x, x->refusal))
+        smb_complete (x, x->refusal);
+      return TWIST_OK;
+    }
   switch (x->phase)
     {
     case X_MKDIR:
@@ -1354,7 +1377,7 @@ on_end (void *u, uint64_t off)
       break;
     case X_CLOSE:
       /* Kept for the next URL if it can be; if not, the session ends.  */
-      if (!smb_park (x))
+      if (!smb_park (x, TWIST_OK))
         send_simple (x, X_TREED);
       break;
     case X_TREED:
@@ -1814,10 +1837,11 @@ smb_farewell (void *payload, struct twist_connection *conn)
 
 /* Keep the session, if it can be kept.  It can when the transfer has a
    connection of its own, the session is established with nothing outstanding,
-   and there is a pool.  On success the transfer is done, and the pool has the
-   session.  */
+   and there is a pool.  On success the transfer is done, with RESULT (a
+   transfer that the server refused for its file ends with an error, and its
+   session is as it was), and the pool has the session.  */
 static int
-smb_park (struct twist_smb *x)
+smb_park (struct twist_smb *x, int result)
 {
   struct twist_transfer *e = x->transfer;
   struct twist_pool *pool;
@@ -1845,7 +1869,7 @@ smb_park (struct twist_smb *x)
   twist_smb_session_rebind (x->sess, NULL, NULL);
   x->ep = NULL;
   smb_reset (x);
-  twist_transfer_finish (e, TWIST_OK);
+  twist_transfer_finish (e, result);
   return 1;
 }
 

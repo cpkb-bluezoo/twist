@@ -2525,8 +2525,11 @@ transfer that ends well leaves its @code{smb} session, logged in with the share
 connected, to the next URL for the same server, user and share, which is then
 fetched without negotiating or logging in again; a URL for another share, user
 or password, or a session that was idle for two minutes, logs in again, and so
-does @option{--fresh-connect}.  @option{--forbid-reuse} keeps nothing, and a
-transfer that fails does not keep its session.  A session that is let go says
+does @option{--fresh-connect}.  @option{--forbid-reuse} keeps nothing.  A
+transfer that the server refused for its file (it is not there, it is a
+directory, it is not allowed, it is in use) fails, but it has opened nothing,
+and so it keeps its session too; one that fails in any other way does not.  A
+session that is let go says
 goodbye (LOGOFF) first.  If the server closed a kept session an instant before
 it was used, the transfer is made again on a new one, once.  @code{smbs}
 sessions are not kept.

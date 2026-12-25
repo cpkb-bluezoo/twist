@@ -14,7 +14,8 @@ Version 0.1 - unreleased
     share connected, and the next URL for the same server, user, password and
     share is fetched on it (--forbid-reuse and --fresh-connect as for ssh).
     A kept session that the server closed meanwhile is tried once more on a
-    new one
+    new one.  A transfer that the server refused for its file (not there, a
+    directory, not allowed, in use) keeps its session as well
 
   * sftp and scp: -Q takes the statvfs command (the server's numbers to the
     header output), and scp URLs take -Q commands and --ftp-create-dirs, as

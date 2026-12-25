@@ -585,6 +585,9 @@ on_begin (void *u, uint64_t off, size_t len)
   struct twist_smb_session *s = u;
 
   s->got_error = 0;
+  /* What the server last said is about this message, not an earlier one: a
+     session that is kept goes on to another transfer.  */
+  s->info.status = 0;
   s->sec_len = 0;
   s->sec_over = 0;
   return FWD (s, message_begin, off, len);
