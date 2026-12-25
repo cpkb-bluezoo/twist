@@ -20,9 +20,6 @@ FTPS (src/ftp/ftp.c)
   - Session reuse needs a TLS 1.3 ticket from the control connection.  Against
     a TLS 1.2 server, or one that gave none, the data connection does a full
     handshake, and a server that requires reuse then refuses it.
-  - A data connection that ends without a close_notify is taken as the end of
-    the file, as it is for ftp, so a truncated transfer is not noticed (the
-    size in the 150 reply is parsed and not used for this).
   - No CCC, and no PROT C or PROT S choice: PROT P or nothing.
 
 
@@ -92,9 +89,6 @@ DNS (src/dns, RFC 8305)
   - HTTP/3 and QUIC under a proxy use one address (IPv4 if there is one) and
     are not raced; nor is a TCP connection through a proxy, whose own address
     is looked up with the one-address resolver.
-  - DoH sends its queries one after another (three round trips for an http
-    URL) to a resolver that does not offer HTTP/2; over HTTP/2, DoQ, DoT, TCP
-    and UDP they go together.
   - RFC 10029: the types in one message, the extra ones in an MQTYPE-Query
     option, and the server says which it included.  None of 1.1.1.1, 8.8.8.8
     and 9.9.9.9 does yet (tried), so the queries go out separately in one
