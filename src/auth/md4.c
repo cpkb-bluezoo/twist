@@ -99,6 +99,9 @@ twist_md4 (const void *data, size_t len, uint8_t out[16])
   uint64_t bits = (uint64_t) len * 8u;
   size_t i;
 
+  /* Not an approved algorithm: in FIPS mode it is not offered.  */
+  if (twist_fips_active ())
+    return TWIST_ERR_UNSUPPORTED;
   if (out == NULL || (data == NULL && len > 0))
     return TWIST_ERR_INVAL;
   while (len - off >= 64)

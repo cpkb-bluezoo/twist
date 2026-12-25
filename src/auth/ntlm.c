@@ -347,14 +347,15 @@ derive_key (const uint8_t session_key[16], const char *magic, size_t magiclen,
             uint8_t out[16])
 {
   uint8_t buf[16 + 80];
+  int rc;
 
   if (magiclen > 80)
     return TWIST_ERR_INVAL;
   memcpy (buf, session_key, 16);
   memcpy (buf + 16, magic, magiclen);
-  twist_md5 (buf, 16 + magiclen, out);
+  rc = twist_md5 (buf, 16 + magiclen, out);
   gq_wipe (buf, sizeof buf);
-  return TWIST_OK;
+  return rc;
 }
 
 int
@@ -486,6 +487,8 @@ int
 twist_ntlm_negotiate (struct twist_ntlm *n, uint8_t *out, size_t cap,
                       size_t *len)
 {
+  if (twist_fips_active ())
+    return TWIST_ERR_UNSUPPORTED;	/* MD4, MD5 and RC4 are not approved.  */
   if (n == NULL || out == NULL || len == NULL || n->state != S_NEW)
     return TWIST_ERR_INVAL;
   if (cap < NTLM_NEGOTIATE_LEN)
@@ -705,7 +708,8 @@ twist_ntlm_authenticate (struct twist_ntlm *n, uint8_t *out, size_t cap,
     return TWIST_ERR_AUTH;
   /* The key exchange key is the session base key; the exported session key is
      random and goes to the server under RC4.  */
-  twist_rc4_init (&rc4, base, 16);
+  if (twist_rc4_init (&rc4, base, 16) != TWIST_OK)
+    return TWIST_ERR_AUTH;
   twist_rc4_crypt (&rc4, n->session_key, enc, 16);
   twist_rc4_wipe (&rc4);
 

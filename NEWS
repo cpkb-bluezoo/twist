@@ -6,6 +6,10 @@ Please send Twist bug reports to <dog@gnu.org>
 
 Version 0.1 - unreleased
 
+  * --fips (twist_global_init_fips) runs the cryptography in its FIPS profile,
+    and stops, with status 2, if it cannot be had; a system in FIPS mode runs
+    it without being asked.  NTLM (so smb and smbs) and MD5 for HTTP Digest
+    are then refused, with an error, and not tried
   * needs quickstep 0.0.5 and foxtrot 0.0.2, which start no cryptography of
     their own, take the time as NOW_NS and read no files.  twist_global_init now
     starts it (the default profile, before any thread), and a program that

@@ -418,9 +418,30 @@ test_refusals (void)
   twist_ntlm_free (n);
 }
 
+/* NTLM is MD4, MD5 and RC4: in FIPS mode it does not start, and says why
+   with an error, not with a message that does not check.  */
+static void
+test_fips (void)
+{
+  int calls = 0;
+  struct twist_ntlm *n = make (&calls);
+  uint8_t neg[64];
+  size_t nl = 0;
+
+  check (n != NULL, "ntlm fips: a context");
+  twist_fips_force (1);
+  check (twist_ntlm_negotiate (n, neg, sizeof neg, &nl)
+         == TWIST_ERR_UNSUPPORTED && nl == 0, "ntlm fips: refused");
+  twist_fips_force (0);
+  check (twist_ntlm_negotiate (n, neg, sizeof neg, &nl) == TWIST_OK && nl > 0,
+         "ntlm fips: and the context was not spoiled");
+  twist_ntlm_free (n);
+}
+
 int
 main (void)
 {
+  test_fips ();
   test_ms_nlmp_examples ();
   test_text ();
   test_flow ();

@@ -1229,6 +1229,12 @@ and smbs are TLS 1.3: with
 .B \-\-tls-max 1.2
 they are not used.
 .TP
+.B \-\-fips
+Run the cryptography in its FIPS profile.  Exit status 2, before anything is
+done, if the profile cannot be had (libgcrypt, and GnuTLS or AWS-LC, must be in
+FIPS mode).  NTLM, so smb and smbs, is then refused, and HTTP Digest is left
+with SHA-256.  The option must be given whole, not abbreviated.
+.TP
 .BI \-\-mail-from " address"
 SMTP sender.  Repeat
 .B \-\-mail-rcpt

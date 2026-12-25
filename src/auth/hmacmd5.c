@@ -39,6 +39,9 @@ twist_hmac_md5 (const void *key, size_t keylen, const void *data, size_t len,
   size_t i;
   int rc;
 
+  /* Not an approved algorithm: in FIPS mode it is not offered.  */
+  if (twist_fips_active ())
+    return TWIST_ERR_UNSUPPORTED;
   if (out == NULL || (key == NULL && keylen > 0) || (data == NULL && len > 0))
     return TWIST_ERR_INVAL;
   if (len > (size_t) -1 - 64)

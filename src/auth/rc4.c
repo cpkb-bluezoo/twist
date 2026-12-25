@@ -35,6 +35,9 @@ twist_rc4_init (struct twist_rc4 *c, const uint8_t *key, size_t keylen)
 {
   unsigned i, j = 0;
 
+  /* Not an approved algorithm: in FIPS mode it is not offered.  */
+  if (twist_fips_active ())
+    return TWIST_ERR_UNSUPPORTED;
   if (c == NULL || key == NULL || keylen == 0 || keylen > 256)
     return TWIST_ERR_INVAL;
   for (i = 0; i < 256; i++)

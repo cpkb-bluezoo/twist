@@ -93,6 +93,16 @@ const char *twist_strerror (int err);
 const char *twist_version (void);
 
 int twist_global_init (void);
+/* As twist_global_init, with the cryptography in its FIPS profile: no X25519,
+   Ed25519 for TLS, or ChaCha20-Poly1305, and twist itself refuses the
+   algorithms that are not approved (NTLM, so SMB, and MD5 for HTTP Digest).
+   TWIST_ERR_UNSUPPORTED, with nothing started, if the profile cannot be had:
+   libgcrypt, and GnuTLS or AWS-LC, must be able to run in FIPS mode, and the
+   cryptography must not be running in another already.  */
+int twist_global_init_fips (void);
+/* Whether the cryptography runs in its FIPS profile, which it does when it was
+   asked for and when the system's library is in FIPS mode in any case.  */
+int twist_fips_active (void);
 void twist_global_cleanup (void);
 
 struct twist_slist

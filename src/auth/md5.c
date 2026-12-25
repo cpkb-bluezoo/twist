@@ -106,6 +106,9 @@ twist_md5 (const void *data, size_t len, uint8_t out[16])
   uint64_t bits = (uint64_t) len * 8u;
   size_t i;
 
+  /* Not an approved algorithm: in FIPS mode it is not offered.  */
+  if (twist_fips_active ())
+    return TWIST_ERR_UNSUPPORTED;
   while (len - off >= 64)
     {
       md5_block (st, p + off);

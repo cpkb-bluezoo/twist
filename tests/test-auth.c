@@ -482,9 +482,53 @@ test_smb_kdf (void)
          "kdf: a null output is refused");
 }
 
+/* In FIPS mode MD5, MD4, HMAC-MD5 and RC4 are not offered, and HTTP Digest is
+   left with SHA-256.  The machine need not be able to be in FIPS mode: twist is
+   told it is.  */
+static void
+test_fips (void)
+{
+  uint8_t d[16];
+  struct twist_rc4 rc4;
+  char *hdr = NULL;
+  static const char md5_chal[] =
+    "Digest realm=\"r\", qop=\"auth\", nonce=\"abc\"";
+  static const char sha_chal[] =
+    "Digest realm=\"r\", qop=\"auth\", nonce=\"abc\", algorithm=SHA-256";
+
+  twist_fips_force (1);
+  check (twist_fips_active (), "fips is active when forced");
+  check (twist_md5 ("a", 1, d) == TWIST_ERR_UNSUPPORTED, "fips: no md5");
+  check (twist_md4 ("a", 1, d) == TWIST_ERR_UNSUPPORTED, "fips: no md4");
+  check (twist_hmac_md5 ("k", 1, "a", 1, d) == TWIST_ERR_UNSUPPORTED,
+         "fips: no hmac-md5");
+  check (twist_rc4_init (&rc4, (const uint8_t *) "key", 3)
+         == TWIST_ERR_UNSUPPORTED, "fips: no rc4");
+  check (twist_auth_digest (md5_chal, "GET", "/", "u", "p", 1, "0a4f113b",
+                            &hdr) != TWIST_OK, "fips: no md5 digest");
+  free (hdr);
+  hdr = NULL;
+  check (twist_auth_digest (sha_chal, "GET", "/", "u", "p", 1, "0a4f113b",
+                            &hdr) == TWIST_OK && hdr != NULL
+         && strstr (hdr, "SHA-256") != NULL, "fips: sha-256 digest stays");
+  free (hdr);
+  twist_fips_force (0);
+  check (twist_md5 ("a", 1, d) == TWIST_OK, "md5 is back when not forced");
+  /* The cryptography is already running in the default profile (check.c),
+     which cannot be changed: asking for FIPS now is refused unless the
+     system's library is in it anyway.  Nothing is changed by the refusal.  */
+  check (twist_global_init_fips () == (twist_fips_active ()
+                                       ? TWIST_OK : TWIST_ERR_UNSUPPORTED),
+         "fips cannot be asked for once the default is running");
+  check (twist_md5 ("a", 1, d) == (twist_fips_active ()
+                                   ? TWIST_ERR_UNSUPPORTED : TWIST_OK),
+         "and the refusal changed nothing");
+}
+
 int
 main (void)
 {
+  test_fips ();
   test_auth ();
   test_digest_lengths_and_params ();
   test_sasl ();

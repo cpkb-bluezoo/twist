@@ -739,6 +739,19 @@ test_failures (void)
   check (z->t->done && z->t->proto_status == 9,
          "smb: a share that refuses the user is exit 9");
   finish (z);
+  /* FIPS: NTLM is the only way in, so the login is not attempted.  The error
+     says so, and nothing is sent.  */
+  sc = plain_scen ();
+  twist_fips_force (1);
+  z = begin (URL, "Domain\\User", sc);
+  launch (z);
+  check (z->t->done && z->t->result == TWIST_ERR_UNSUPPORTED && z->qtail == 0,
+         "smb fips: refused before anything is sent");
+  check (twist_transfer_error (z->t) != NULL
+         && strstr (twist_transfer_error (z->t), "NTLM") != NULL,
+         "smb fips: and it says why");
+  finish (z);
+  twist_fips_force (0);
   /* No user name, no login: nothing is sent.  */
   z = begin (URL, NULL, sc);
   launch (z);

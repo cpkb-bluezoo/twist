@@ -1528,6 +1528,15 @@ twist_smb_new (struct twist_transfer *transfer, int live)
   transfer->state_free = twist_smb_free;
   transfer->pause_fn = smb_pause_hook;
   transfer->resume_fn = smb_resume_hook;
+  /* The only way to log in is NTLM, which is MD4, MD5 and RC4, and none of
+     them is approved: say so, and do not start, rather than fail the login.  */
+  if (twist_fips_active ())
+    {
+      detail (x, _("SMB logs in with NTLM, which the FIPS profile does not "
+                   "allow"));
+      rc = TWIST_ERR_UNSUPPORTED;
+      goto bad;
+    }
   rc = take_path (x, &share, &dir);
   if (rc != TWIST_OK)
     goto bad;

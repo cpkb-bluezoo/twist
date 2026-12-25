@@ -50,6 +50,7 @@ Documentation License''.
 * SFTP and SCP::
 * SMB and SMBS::
 * Telnet::
+* FIPS mode::
 * GNU Free Documentation License::
 @end menu
 
@@ -109,6 +110,19 @@ own: until it is done, a TLS, QUIC, SSH or SMB transfer fails.  Call it once,
 before the program has a second thread.  A second call to
 @code{twist_global_init} does nothing.  Do not call it from two threads at
 once.
+@end deftypefun
+
+@deftypefun int twist_global_init_fips (void)
+@deftypefunx int twist_fips_active (void)
+@code{twist_global_init_fips} is @code{twist_global_init} with the cryptography
+in its FIPS profile (@pxref{FIPS mode}).  It returns
+@code{TWIST_ERR_UNSUPPORTED}, having started nothing, if the profile cannot be
+had: libgcrypt, and GnuTLS or AWS-LC, must be able to run in FIPS mode, and the
+cryptography must not already be running in the default profile, which cannot be
+changed.  A program that asked for FIPS must not go on when this fails.
+@code{twist_fips_active} says whether the profile is running, which it is when
+it was asked for and also when the system's library is in FIPS mode, whichever
+was asked for.
 @end deftypefun
 
 @deftypefun {twist_transfer *} twist_transfer_new (void)
@@ -1518,6 +1532,11 @@ minimum above the maximum (exit status 2).  HTTP/3, DoQ and @code{smbs} are
 QUIC, which is TLS 1.3: with @option{--tls-max 1.2} they are not used, so
 @option{--http3} goes on over TCP and @option{--http3-only} and a
 @code{quic://} resolver fail.  @option{--tlsv1.2} leaves them as they were.
+@item --fips
+Run the cryptography in its FIPS profile (@pxref{FIPS mode}).  Exit status 2,
+before anything is done, if the profile cannot be had.  The option is looked for
+before the others are read, so it must be given whole: an abbreviation of it is
+an error.
 @item --dns-order @var{list}
 Comma-separated DNS transports.  The default is @code{doq,dot,doh,udp}.
 DoQ and DoT are used when the system resolver advertises them, or when
@@ -2706,6 +2725,30 @@ connects.
 There is no TLS variant, and the size of a
 terminal is not found out and sent: use @code{WS}.  A proxy can be used, and the
 session goes through its tunnel.
+
+@node FIPS mode
+@chapter FIPS mode
+
+@option{--fips}, or @code{twist_global_init_fips} in the library, starts the
+cryptography in its FIPS profile.  twist does not do cryptography of its own
+that is meant to be secure, but it asks quickstep and foxtrot for theirs, and
+they run the profile only if the libraries they stand on can: libgcrypt in its
+FIPS mode and, for certificates, GnuTLS (or AWS-LC) in its.  If they cannot,
+twist stops (exit status 2) and does not go on in the default profile.  A
+system whose libgcrypt is in FIPS mode runs the profile whether it is asked for
+or not, and @code{twist --version} says @samp{Features: fips} then.  This is not
+a claim that twist is validated or compliant.
+
+In the profile, TLS, QUIC and SSH do without X25519 (alone or in a hybrid) and
+ChaCha20-Poly1305, and TLS without Ed25519; a server that offers nothing else
+is not connected to.
+
+twist itself leaves out what is not approved.  NTLM, which is MD4, HMAC-MD5,
+MD5 and RC4, is not started, and so @code{smb} and @code{smbs}, which log in
+with nothing else, fail with exit status 1 (unsupported) and say why.  HTTP Digest is left with
+SHA-256: a server that offers only MD5 is not logged in to.  WebSocket still uses
+SHA-1, because RFC 6455 has it in the opening handshake, where it is a check
+that the server understood and not a protection.
 
 @node GNU Free Documentation License
 @appendix GNU Free Documentation License

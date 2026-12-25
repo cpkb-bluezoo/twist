@@ -407,6 +407,8 @@ usage (void)
   fputs (_("      --tlsv1.3           use TLS 1.3 only\n"), stdout);
   fputs (_("      --tls-max VERSION   use no TLS newer than 1.2 or 1.3\n"),
          stdout);
+  fputs (_("      --fips              run the cryptography in its FIPS profile\n"),
+         stdout);
   fputs (_("      --dns-order LIST    DNS transports (default doq,dot,doh,udp)\n"),
          stdout);
   fputs (_("      --doh-url URL       resolve names with this HTTPS server\n"),
@@ -438,6 +440,8 @@ version (void)
   /* What this build has that others may not.  */
   if (twist_coding_known ("br"))
     printf ("Features: brotli\n");
+  if (twist_fips_active ())
+    printf ("Features: fips\n");
 }
 
 static int
@@ -2868,6 +2872,25 @@ option_name (const struct option *longs, int val)
   return "?";
 }
 
+/* Whether --fips is among the arguments.  The profile of the cryptography is
+   chosen once, when it is started, which is before the options are read, so
+   they are looked at for this one first.  Only the whole name counts, and
+   nothing after "--".  */
+static int
+fips_requested (int argc, char **argv)
+{
+  int i;
+
+  for (i = 1; i < argc; i++)
+    {
+      if (strcmp (argv[i], "--") == 0)
+        break;
+      if (strcmp (argv[i], "--fips") == 0)
+        return 1;
+    }
+  return 0;
+}
+
 int
 main (int argc, char **argv)
 {
@@ -2986,6 +3009,7 @@ main (int argc, char **argv)
     { "tlsv1.2", no_argument, NULL, 212 },
     { "tlsv1.3", no_argument, NULL, 213 },
     { "tls-max", required_argument, NULL, 214 },
+    { "fips", no_argument, NULL, 215 },
     { "dns-order", required_argument, NULL, 8 },
     { "doh-url", required_argument, NULL, 13 },
     { "doh-insecure", no_argument, NULL, 14 },
@@ -3012,7 +3036,16 @@ main (int argc, char **argv)
 
   err_fp = stderr;
   setlocale (LC_ALL, "");
-  if (twist_global_init () != TWIST_OK)
+  if (fips_requested (argc, argv))
+    {
+      if (twist_global_init_fips () != TWIST_OK)
+        {
+          diag_code (2, _("the FIPS profile cannot be started: libgcrypt "
+                          "and the X.509 library must be in FIPS mode"));
+          return 2;
+        }
+    }
+  else if (twist_global_init () != TWIST_OK)
     {
       diag_code (2, _("could not initialise"));
       return 2;
@@ -3632,6 +3665,16 @@ main (int argc, char **argv)
             {
               diag (_("--tlsv1.3 and --tls-max 1.2 cannot both be met"));
               suggest ();
+              status = 2;
+            }
+          break;
+        case 215:
+          /* The profile is chosen before anything is started, so the option
+             was looked for in the arguments then (fips_requested).  One that
+             was not found there, an abbreviation, finds it not started.  */
+          if (!twist_fips_active ())
+            {
+              diag (_("--fips must be given in full, not abbreviated"));
               status = 2;
             }
           break;

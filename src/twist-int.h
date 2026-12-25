@@ -1965,6 +1965,10 @@ int twist_auth_basic (const char *user, const char *pass, char **out);
 int twist_auth_digest (const char *challenge, const char *method,
                        const char *uri, const char *user, const char *pass,
                        unsigned nc, const char *cnonce, char **out);
+/* Make twist act as it does in FIPS mode, for a test (twist_fips_active).  */
+void twist_fips_force (int on);
+/* MD5, MD4, HMAC-MD5 and RC4 are not approved: in FIPS mode they fail with
+   TWIST_ERR_UNSUPPORTED.  */
 int twist_md5 (const void *data, size_t len, uint8_t out[16]);
 int twist_sha256 (const void *data, size_t len, uint8_t out[32]);
 int twist_sha512 (const void *data, size_t len, uint8_t out[64]);
