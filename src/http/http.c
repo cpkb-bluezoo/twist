@@ -178,6 +178,9 @@ struct twist_http
   int naddrs;
   struct twist_dns_service svc;
   struct twist_race *race;
+  /* The connection is to the name DIAL_HOST gives, raced (a proxy, over
+     TCP), and not to PEER or ADDRS, which are the origin's.  */
+  int dial_by_name;
   char *hdr_line;
   size_t hdr_cap;
   struct twist_coding *coding;
@@ -3895,6 +3898,13 @@ dial_unix (struct twist_http *h)
   return rc;
 }
 
+/* The name of the proxy gave nothing, or could not be looked up.  */
+static void
+proxy_race_failed (void *user, int err)
+{
+  http_fail (user, err != TWIST_OK ? err : TWIST_ERR_RESOLVE);
+}
+
 static void
 dial (struct twist_http *h, const struct twist_dns_addr *addr)
 {
@@ -3959,6 +3969,19 @@ dial (struct twist_http *h, const struct twist_dns_addr *addr)
   if (h->transfer->unix_path != NULL)
     {
       rc = dial_unix (h);
+      if (rc != TWIST_OK)
+        http_fail (h, rc);
+      return;
+    }
+  if (h->dial_by_name)
+    {
+      /* A proxy: its addresses are raced as an origin's are, the first at
+         once, the next after the delay or when the one before fails.  The
+         connection was given its handler above, and the lookup begins now.  */
+      twist_race_free (h->race);
+      h->race = NULL;
+      rc = twist_race_dial (h->transfer, h->conn, h->dial_host, h->dial_port,
+                            proxy_race_failed, h, &h->race);
       if (rc != TWIST_OK)
         http_fail (h, rc);
       return;
@@ -4088,6 +4111,7 @@ start_attempt (struct twist_http *h)
 {
   int rc;
 
+  h->dial_by_name = 0;
   rc = prepare_dial (h);
   if (rc != TWIST_OK)
     {
@@ -4112,6 +4136,17 @@ start_attempt (struct twist_http *h)
   if ((h->masque || h->mode != HTTP_H3) && h->transfer->url->host != NULL
       && (h->masque || strcmp (h->dial_host, h->transfer->url->host) != 0))
     {
+      if (!h->masque && !h->tls_tunnel)
+        {
+          /* TCP to a proxy that is dialled like an origin: the name is looked
+             up and its addresses raced (the first at once, the next after the
+             delay), and the origin's addresses are not the proxy's.  The
+             tunnel to an https proxy and QUIC through one take one address.  */
+          h->dial_by_name = 1;
+          h->naddrs = 0;
+          dial (h, &h->peer);
+          return;
+        }
       rc = twist_dns_resolve_transfer (h->transfer, h->dial_host, on_proxy_resolved, h);
       if (rc != TWIST_OK)
         http_fail (h, rc);

@@ -1192,6 +1192,66 @@ test_pipewait_option (void)
   twist_transfer_free (t);
 }
 
+/* The addresses of a proxy are raced as an origin's are (RFC 8305): a proxy
+   whose name gives two, the first of which hangs, is reached by the second
+   when the connection attempt delay has passed.  The proxy is an HTTP/1.1
+   server on 127.0.0.1; the name gives ::1 first, which a test says hangs, and
+   then 127.0.0.1.  A request through it (the absolute URI of a forwarded
+   request) is answered.  The proxy used to be dialled at one address, the
+   first IPv4 one, and a hang or a refusal there was the end.  */
+static int v6_attempts;
+
+static int
+stall_v6 (const struct twist_dns_addr *addr)
+{
+  if (addr->family != 6)
+    return 0;
+  __atomic_add_fetch (&v6_attempts, 1, __ATOMIC_ACQ_REL);
+  return 1;
+}
+
+static void
+test_proxy_raced (void)
+{
+  struct srv s;
+  struct run r;
+  char path[] = "/tmp/twist-hosts-XXXXXX";
+  int fd = mkstemp (path);
+  FILE *f = fd >= 0 ? fdopen (fd, "w") : NULL;
+  char proxy[64];
+
+  check (f != NULL, "a hosts file");
+  if (f == NULL)
+    return;
+  fputs ("::1 proxy.test\n127.0.0.1 proxy.test\n127.0.0.1 origin.test\n", f);
+  fclose (f);
+  twist_dns_set_hosts_file (path);
+  twist_race_set_delay (50);
+  twist_race_set_stall (stall_v6);
+  v6_attempts = 0;
+  check (srv_start (&s, 0, 0) == 0, "server");
+  check (run_open (&r), "runtime");
+  r.t[0] = twist_transfer_new ();
+  snprintf (proxy, sizeof proxy, "http://proxy.test:%d", s.port);
+  twist_transfer_setopt (r.t[0], TWISTOPT_URL, "http://origin.test:81/x");
+  twist_transfer_setopt (r.t[0], TWISTOPT_PROXY, proxy);
+  twist_transfer_setopt (r.t[0], TWISTOPT_WRITEFUNCTION, count_body);
+  twist_transfer_setopt (r.t[0], TWISTOPT_WRITEDATA, &r.got[0]);
+  twist_transfer_setopt (r.t[0], TWISTOPT_TIMEOUT_MS, 5000L);
+  run_go (&r, 0);
+  check (run_wait (&r, 1), "the transfer ends");
+  check (ld (&v6_attempts) == 1, "the proxy's IPv6 address is tried first");
+  check (r.job[0].result == TWIST_OK && r.got[0] == 6,
+         "and the transfer goes through the second address");
+  check (ld (&s.accepts) == 1, "which has the one connection");
+  run_close (&r, 1);
+  srv_stop (&s);
+  twist_race_set_stall (NULL);
+  twist_race_set_delay (0);
+  twist_dns_set_hosts_file ("/nonexistent/twist-hosts");
+  unlink (path);
+}
+
 static void
 announce (const char *name)
 {
@@ -1332,6 +1392,8 @@ main (void)
   LOOPBACK (test_h2_slow_sink_cycles ());
   announce ("test_h2_ping");
   LOOPBACK (test_h2_ping ());
+  announce ("test_proxy_raced");
+  LOOPBACK (test_proxy_raced ());
   announce ("test_leader_fails");
   LOOPBACK (test_leader_fails ());
   announce ("test_leader_cancelled");

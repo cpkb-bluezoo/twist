@@ -6,6 +6,13 @@ Please send Twist bug reports to <dog@gnu.org>
 
 Version 0.1 - unreleased
 
+  * http: the addresses of a proxy that is reached over TCP are raced as an
+    origin's are (RFC 8305): the first at once, the next after 250 ms or when
+    the attempt before it fails.  The proxy was dialled at its first IPv4
+    address alone, so a proxy whose first address hung or refused was the end of
+    the transfer.  ftp and the mail protocols already did this.  HTTP/3, QUIC
+    through a proxy, and the tunnel to an https proxy still use one address
+
   * ftp, ftps: --ftp-ssl-control (TWISTOPT_FTP_SSL_CONTROL) requires TLS for the
     control connection and leaves the data connection clear (PBSZ 0 and PROT
     C), for the speed of it; ftp is upgraded with AUTH TLS as --ssl-reqd does.
