@@ -2433,6 +2433,10 @@ struct twist_smb_session_ops
   int (*send) (void *user, const uint8_t *data, size_t len);
   /* The tree is connected; requests may be made.  */
   void (*established) (void *user, uint32_t tree_id);
+  /* A second share (twist_smb_session_share) was refused, for ERR: the
+     session is idle and as it was, on the tree it had.  If this is not set
+     the refusal ends the session.  */
+  void (*tree_refused) (void *user, int err);
   void (*failure) (void *user, int err);
 };
 
@@ -2478,8 +2482,16 @@ int twist_smb_session_send (struct twist_smb_session *s, const uint8_t *frame,
 int twist_smb_session_logoff (struct twist_smb_session *s);
 /* Whether the session is established and has nothing outstanding: the tree is
    connected, every request has been answered.  Such a session can be kept for
-   another transfer to the same share.  */
+   another transfer to the same server and user, to any of its shares
+   (twist_smb_session_share).  */
 int twist_smb_session_idle (const struct twist_smb_session *s);
+/* Make SHARE of the session's server the one the requests go to.  If its tree
+   is already connected this is done and the result is 0.  If not, a tree
+   connect is sent, the result is 1, and the established operation is called
+   when it is answered (or tree_refused, if the server will not).  The session
+   has to be idle.  A negative result is an error, and the session may have
+   failed.  Shares are not told apart by case.  */
+int twist_smb_session_share (struct twist_smb_session *s, const char *share);
 /* Give the session's callbacks (OPS_USER and UP_USER, which are the users the
    session was made with) to another owner, or to none (NULL) while it is
    kept.  */

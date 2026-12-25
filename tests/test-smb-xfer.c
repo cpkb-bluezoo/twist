@@ -55,6 +55,9 @@ struct scen
   const char *fail_name;	/* ... of a file with this in its name only.
 				   (The write errors too, when it is set.)  */
   uint32_t size;
+  const char *tree_refuse;	/* A TREE_CONNECT after the first, to a share
+				   with this in its name, is refused ...  */
+  uint32_t tree_refuse_status;	/* ... with this.  */
   struct srv_opts o;
 };
 
@@ -79,6 +82,8 @@ struct tx
   int hit;			/* The file opened has fail_name in its name.  */
   unsigned file_reads;		/* READs since it was opened.  */
   char cmds[256];
+  char tlog[64];		/* The tree of each CREATE of a file, as a digit.  */
+  uint32_t next_tree;		/* The id the next TREE_CONNECT is given.  */
   char name[64];
   int saw_domain;
   /* The server's side of a listing.  */
@@ -163,7 +168,10 @@ to_client (void *u, const uint8_t *m, size_t n)
     {
       while (off < n + 4)
         {
-          ssize_t w = write (z->sock, f + off, n + 4 - off);
+          /* The client may have closed the connection by now (a session that
+             is not kept is ended while the server still has answers to
+             give), and that is not a signal for the server.  */
+          ssize_t w = send (z->sock, f + off, n + 4 - off, MSG_NOSIGNAL);
 
           if (w <= 0)
             break;
@@ -311,6 +319,16 @@ handle (struct tx *z, const uint8_t *f, size_t n)
         else
           {
             note (z, 'O');
+            {
+              size_t tn = strlen (z->tlog);
+              uint32_t tid = plain.b[36] | (plain.b[37] << 8);
+
+              if (tn + 1 < sizeof z->tlog)
+                {
+                  z->tlog[tn] = (char) ('0' + tid);
+                  z->tlog[tn + 1] = 0;
+                }
+            }
             if (z->sc.strict_dirs && strchr (name, '\\') != NULL)
               {
                 /* The directory above has to have been made.  */
@@ -491,6 +509,44 @@ handle (struct tx *z, const uint8_t *f, size_t n)
       pz (&r, 56);
       srv_seal (&z->srv, &r);
       return;
+    case 3:			/* A TREE_CONNECT after the first.  */
+      {
+        uint32_t status = 0, tid;
+        size_t k, j, nl = z->sc.tree_refuse != NULL ? strlen (z->sc.tree_refuse) : 0;
+
+        note (z, 'T');
+        for (k = 64; nl > 0 && k + 2 * nl <= plain.n; k++)
+          {
+            for (j = 0; j < nl; j++)
+              if (plain.b[k + 2 * j] != (uint8_t) z->sc.tree_refuse[j]
+                  || plain.b[k + 2 * j + 1] != 0)
+                break;
+            if (j == nl)
+              status = z->sc.tree_refuse_status;
+          }
+        if (z->next_tree == 0)
+          z->next_tree = 6;
+        tid = status != 0 ? 0 : z->next_tree++;
+        header (&r, 3, status, 0, id, SESSION_ID, tid);
+        if (status != 0)
+          {
+            p16 (&r, 9);
+            p16 (&r, 0);
+            p32 (&r, 0);
+            p8 (&r, 0);
+          }
+        else
+          {
+            p16 (&r, 16);
+            p8 (&r, 1);
+            p8 (&r, 0);
+            p32 (&r, 0x8000);
+            p32 (&r, 8);
+            p32 (&r, 0x1f01ff);
+          }
+        srv_seal (&z->srv, &r);
+        return;
+      }
     case 4:
     case 2:
       note (z, plain.b[12] == 4 ? 'D' : 'L');
@@ -1627,6 +1683,20 @@ rs_log (struct rsrv *rs)
   return out;
 }
 
+/* The tree of each file's CREATE on the first connection, one digit each.  */
+static const char *
+rs_trees (struct rsrv *rs)
+{
+  static char out[64];
+
+  out[0] = 0;
+  pthread_mutex_lock (&rs->mu);
+  if (rs->c[0].z != NULL)
+    snprintf (out, sizeof out, "%s", rs->c[0].z->tlog);
+  pthread_mutex_unlock (&rs->mu);
+  return out;
+}
+
 /* Wait for the log to hold WANT, up to two seconds.  */
 static int
 rs_wait_log (struct rsrv *rs, const char *want)
@@ -1763,9 +1833,9 @@ test_reuse_basic (void)
   twist_smb_set_test_rnd (NULL);
 }
 
-/* The session is the share's: another share of the server, another user or
-   another password, is another login; so is --fresh-connect.  --forbid-reuse
-   keeps nothing.  */
+/* The session is the user's and the password's: another user or another
+   password is another login; so is --fresh-connect.  --forbid-reuse keeps
+   nothing.  */
 static void
 test_reuse_terms (void)
 {
@@ -1780,24 +1850,19 @@ test_reuse_terms (void)
   t = rs_transfer ("user", "Password");
   check (rs_get (runtime, t, &rs, "/share/a.bin") == TWIST_OK && rs_is_file (),
          "the first");
-  check (rs_get (runtime, t, &rs, "/other/a.bin") == TWIST_OK && rs_is_file ()
-         && rs_accepted (&rs) == 2, "another share is another login");
-  check (twist_pool_count (runtime->pool) == 2, "and each is kept");
-  check (rs_get (runtime, t, &rs, "/share/c.bin") == TWIST_OK && rs_is_file ()
-         && rs_accepted (&rs) == 2, "the first share's is still there");
   t2 = rs_transfer ("user", "Another");
   check (rs_get (runtime, t2, &rs, "/share/a.bin") == TWIST_OK
-         && rs_is_file () && rs_accepted (&rs) == 3,
+         && rs_is_file () && rs_accepted (&rs) == 2,
          "another password is another login");
   twist_transfer_free (t2);
   t2 = rs_transfer ("someone", "Password");
   check (rs_get (runtime, t2, &rs, "/share/a.bin") == TWIST_OK
-         && rs_is_file () && rs_accepted (&rs) == 4,
+         && rs_is_file () && rs_accepted (&rs) == 3,
          "another user is another login");
   twist_transfer_free (t2);
   twist_transfer_setopt (t, TWISTOPT_FRESH_CONNECT, 1L);
   check (rs_get (runtime, t, &rs, "/share/a.bin") == TWIST_OK && rs_is_file ()
-         && rs_accepted (&rs) == 5, "--fresh-connect takes none");
+         && rs_accepted (&rs) == 4, "--fresh-connect takes none");
   twist_transfer_free (t);
   twist_runtime_free (runtime);
   rs_stop (&rs);
@@ -1814,6 +1879,58 @@ test_reuse_terms (void)
          && rs_accepted (&rs) == 2, "so each transfer logs in");
   twist_transfer_free (t);
   twist_runtime_free (runtime);
+  rs_stop (&rs);
+  twist_smb_set_test_rnd (NULL);
+}
+
+/* Another share of the server is a second tree on the session the first made:
+   it is connected once (a TREE_CONNECT and no login), requests then go to the
+   tree of the share they name, and a share that was connected before is
+   switched to with nothing sent.  A share is not matched by case.  A share
+   the server refuses fails the transfer and leaves the session as it was.  */
+static void
+test_reuse_shares (void)
+{
+  struct rsrv rs;
+  struct twist_runtime *runtime;
+  struct twist_transfer *t;
+  struct scen sc = rs_scen ();
+
+  rs_calls = 0;
+  twist_smb_set_test_rnd (&rs_rnd);
+  sc.tree_refuse = "nope";
+  sc.tree_refuse_status = 0xC00000CCu;
+  check (rs_start (&rs, sc) == 0, "server");
+  runtime = twist_runtime_new ();
+  t = rs_transfer ("user", "Password");
+  check (rs_get (runtime, t, &rs, "/share/a.bin") == TWIST_OK && rs_is_file ()
+         && strcmp (rs_trees (&rs), "5") == 0, "the first share");
+  check (rs_get (runtime, t, &rs, "/other/a.bin") == TWIST_OK && rs_is_file (),
+         "another share");
+  check (rs_accepted (&rs) == 1, "is on the same connection");
+  check (strcmp (rs_log (&rs), "ORCTORC") == 0,
+         "after one more tree connect and no login");
+  check (strcmp (rs_trees (&rs), "56") == 0, "and its file is on its tree");
+  check (rs_get (runtime, t, &rs, "/share/c.bin") == TWIST_OK && rs_is_file ()
+         && strcmp (rs_trees (&rs), "565") == 0
+         && strcmp (rs_log (&rs), "ORCTORCORC") == 0,
+         "going back to the first share sends nothing");
+  check (rs_get (runtime, t, &rs, "/OTHER/b.bin") == TWIST_OK && rs_is_file ()
+         && strcmp (rs_trees (&rs), "5656") == 0
+         && strcmp (rs_log (&rs), "ORCTORCORCORC") == 0,
+         "the name of a share is not matched by case");
+  check (rs_get (runtime, t, &rs, "/nope/a.bin") != TWIST_OK,
+         "a share that the server refuses fails the transfer");
+  check (rs_accepted (&rs) == 1 && twist_pool_count (runtime->pool) == 1,
+         "and the session is kept");
+  check (rs_get (runtime, t, &rs, "/share/a.bin") == TWIST_OK && rs_is_file ()
+         && rs_accepted (&rs) == 1, "for the next one");
+  check (strcmp (rs_log (&rs), "ORCTORCORCORCTORC") == 0
+         && strcmp (rs_trees (&rs), "56565") == 0,
+         "which is on the tree it had");
+  twist_transfer_free (t);
+  twist_runtime_free (runtime);
+  check (rs_wait_log (&rs, "ORCTORCORCORCTORCL"), "and it logs off when let go");
   rs_stop (&rs);
   twist_smb_set_test_rnd (NULL);
 }
@@ -1907,8 +2024,16 @@ test_reuse_closed_as_taken (void)
   check (rs_accepted (&rs) == 2, "on a new connection");
   check (rs_get (runtime, t, &rs, "/share/a.bin") == TWIST_OK && rs_is_file ()
          && rs_accepted (&rs) == 2, "and that one is kept");
+  /* The first request may be the tree connect of another share.  */
+  pthread_mutex_lock (&rs.mu);
+  rs.drop_next = 1;
+  pthread_mutex_unlock (&rs.mu);
+  check (rs_get (runtime, t, &rs, "/other/a.bin") == TWIST_OK && rs_is_file ()
+         && rs_accepted (&rs) == 3,
+         "closed before the tree connect of another share, the same");
   twist_transfer_free (t);
   twist_runtime_free (runtime);
+  check (rs_wait_log (&rs, "ORCL"), "and the last session logs off");
   rs_stop (&rs);
   twist_smb_set_test_rnd (NULL);
 }
@@ -2115,6 +2240,7 @@ main (void)
   test_quic ();
   LOOPBACK (test_reuse_basic ());
   LOOPBACK (test_reuse_terms ());
+  LOOPBACK (test_reuse_shares ());
   LOOPBACK (test_reuse_kinds ());
   LOOPBACK (test_reuse_hung_up ());
   LOOPBACK (test_reuse_closed_as_taken ());

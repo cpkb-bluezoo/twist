@@ -2556,10 +2556,13 @@ sent as UTF-8 with backslashes for the separators.  An empty share, a NUL, or a
 colon in the path (which would name an alternate data stream) is a malformed
 URL, exit status 3.  Several URLs on a command line are several transfers.  A
 transfer that ends well leaves its @code{smb} session, logged in with the share
-connected, to the next URL for the same server, user and share, which is then
-fetched without negotiating or logging in again; a URL for another share, user
-or password, or a session that was idle for two minutes, logs in again, and so
-does @option{--fresh-connect}.  @option{--forbid-reuse} keeps nothing.  A
+connected, to the next URL for the same server and user, which is then fetched
+without negotiating or logging in again.  A URL for another share of the server
+connects that share on the same session (one tree connect, and no login), and
+a share that was connected before is gone back to with nothing sent; a share
+the server refuses fails that transfer and leaves the session as it was.
+A URL for another user or password, or a session that was idle for two minutes,
+logs in again, and so does @option{--fresh-connect}.  @option{--forbid-reuse} keeps nothing.  A
 transfer that the server refused for its file (it is not there, it is a
 directory, it is not allowed, it is in use) fails, but it has opened nothing,
 and so it keeps its session too.  So does one that fails with the file open for

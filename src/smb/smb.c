@@ -247,14 +247,35 @@ smb_complete (struct twist_smb *x, int err)
   twist_transfer_finish (x->transfer, err);
 }
 
+/* What the server's refusal said, when it gave a status: the message, and the
+   exit status.  Returns the error the transfer ends with.  */
+static int
+refused_by_server (struct twist_smb *x, int err)
+{
+  const struct twist_smb_session_info *info;
+  char msg[160];
+
+  info = x->sess != NULL ? twist_smb_session_info (x->sess) : NULL;
+  if (info != NULL && info->status != 0)
+    {
+      snprintf (msg, sizeof msg, _("the server refused it (NT status "
+                                   "0x%08x)"), (unsigned) info->status);
+      detail (x, msg);
+      if (info->status == SMB_STATUS_ACCESS_DENIED)
+        x->transfer->proto_status = 9;
+      else if (err == TWIST_ERR_FILE)
+        x->transfer->proto_status = 78;
+      else if (info->status == SMB_STATUS_END_OF_FILE)
+        err = TWIST_ERR_PARTIAL;
+    }
+  return err;
+}
+
 /* A failure of the session or of the server's answer.  Once everything
    wanted has been written a failure in the teardown is not the transfer's.  */
 static void
 smb_fail (struct twist_smb *x, int err)
 {
-  const struct twist_smb_session_info *info;
-  char msg[160];
-
   if (x->finished || x->retrying)
     return;
   if (x->failing)
@@ -271,20 +292,7 @@ smb_fail (struct twist_smb *x, int err)
       smb_complete (x, TWIST_OK);
       return;
     }
-  info = x->sess != NULL ? twist_smb_session_info (x->sess) : NULL;
-  if (info != NULL && info->status != 0)
-    {
-      snprintf (msg, sizeof msg, _("the server refused it (NT status "
-                                   "0x%08x)"), (unsigned) info->status);
-      detail (x, msg);
-      if (info->status == SMB_STATUS_ACCESS_DENIED)
-        x->transfer->proto_status = 9;
-      else if (err == TWIST_ERR_FILE)
-        x->transfer->proto_status = 78;
-      else if (info->status == SMB_STATUS_END_OF_FILE)
-        err = TWIST_ERR_PARTIAL;
-    }
-  smb_complete (x, err);
+  smb_complete (x, refused_by_server (x, err));
 }
 
 /* ---- The URL ---- */
@@ -1527,6 +1535,20 @@ ops_failure (void *u, int err)
   smb_fail (u, err);
 }
 
+/* A second share was refused: the transfer fails, and the session, which is as
+   it was, is kept if it can be.  */
+static void
+ops_tree_refused (void *u, int err)
+{
+  struct twist_smb *x = u;
+
+  if (x->finished || x->retrying)
+    return;
+  err = refused_by_server (x, err);
+  if (!smb_park (x, err))
+    smb_complete (x, err);
+}
+
 /* ---- The connection's side ---- */
 
 int
@@ -1838,6 +1860,7 @@ twist_smb_new (struct twist_transfer *transfer, int live)
   ops.user = x;
   ops.send = smb_send;
   ops.established = ops_established;
+  ops.tree_refused = ops_tree_refused;
   ops.failure = ops_failure;
   memset (&up, 0, sizeof up);
   up.user = x;
@@ -1877,15 +1900,16 @@ bad:
    connected and nothing outstanding, and logging in (the negotiation, NTLM,
    the keys, the tree) is most of the cost of a small one.  So the session is
    parked in the pool, and the next URL for the same server, user and share,
-   made under the same terms, takes it, and goes straight to its file.  The
+   made under the same terms, takes it, and goes straight to its file (to a
+   tree of its own, if it is for another share).  The
    terms are what let us in: the key holds a digest of the password, and of
    the proxy and its credentials.  A server that hangs up on an idle session
    is found out when the session is taken, and the transfer is begun again on
    a connection of its own (smb_complete).  smbs, which runs over QUIC, is
    not kept.
 
-   The share is in the key because the tree is the share's; a URL for another
-   share of the same server logs in again.  */
+   The share is not in the key: the session is the user's, and a share is a
+   tree on it, connected when a transfer asks for it (twist_smb_session_share).  */
 
 /* The share the URL names, decoded, or NULL.  */
 static char *
@@ -1910,13 +1934,18 @@ smb_pool_key (struct twist_transfer *e, char *key, size_t cap)
   char hex[65];
   char *share;
   const char *user = twist_mail_user (e);
+  int bad_url;
   int port, n;
 
   if (e->url == NULL || e->url->host == NULL || e->loop == NULL
       || user == NULL)
     return TWIST_ERR_INVAL;
+  /* A URL that names no share is not served by a kept session, which would
+     only be wasted on it.  */
   share = url_share (e->url->path);
-  if (share == NULL)
+  bad_url = share == NULL;
+  free (share);
+  if (bad_url)
     return TWIST_ERR_INVAL;
   twist_terms_add (&buf, &len, &bcap, twist_mail_pass (e));
   /* A connection through one proxy is not one through another, or through the
@@ -1924,14 +1953,10 @@ smb_pool_key (struct twist_transfer *e, char *key, size_t cap)
   twist_terms_add (&buf, &len, &bcap, twist_transfer_proxy (e));
   twist_terms_add (&buf, &len, &bcap, e->proxy_userpwd);
   if (twist_terms_digest (buf, len, hex) != TWIST_OK)
-    {
-      free (share);
-      return TWIST_ERR_NOMEM;
-    }
+    return TWIST_ERR_NOMEM;
   port = e->url->port > 0 ? e->url->port : twist_url_default_port ("smb");
-  n = snprintf (key, cap, "smb|%p|%s|%d|%s|%s|%s", (void *) e->loop,
-                e->url->host, port, user, share, hex);
-  free (share);
+  n = snprintf (key, cap, "smb|%p|%s|%d|%s|%s", (void *) e->loop,
+                e->url->host, port, user, hex);
   return n < (int) cap ? TWIST_OK : TWIST_ERR_NOMEM;
 }
 
@@ -2023,11 +2048,14 @@ smb_resume (struct twist_transfer *transfer)
   x->phase = X_LOGIN;
   x->cur_w = -1;
   rc = smb_prepare (x, &share);
+  if (rc == TWIST_OK)
+    rc = twist_smb_session_share (x->sess, share);
   free (share);
-  if (rc != TWIST_OK)
+  if (rc < 0)
     smb_complete (x, rc);
-  else
+  else if (rc == 0)
     open_next (x);
+  /* Else a tree is being connected, and the session says when.  */
   return 1;
 }
 

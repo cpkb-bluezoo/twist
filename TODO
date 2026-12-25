@@ -115,9 +115,10 @@ SMB and SMBS (src/smb)
     refused for its file, and one that failed with the file open for a reason
     about the file (a lock, a full disk, a range, a resume offset).  One that
     failed in any other way (a status the handler does not know, a broken
-    connection) logs in again for the next URL.  A session is the share's, so a
-    URL for another share of the same server logs in again; a second tree
-    connect on the session could serve it.  smbs sessions are not kept.
+    connection) logs in again for the next URL.  Another share of the server is
+    a second tree on the session (twist_smb_session_share); trees are kept up
+    to eight a session, and the oldest is forgotten (it stays connected until
+    the logoff) for a ninth.  smbs sessions are not kept.
   - smbs: how the messages map onto the QUIC stream (one bidirectional stream,
     the four-byte header kept) is assumed, not checked against MS-SMB2 or a
     server that speaks SMB over QUIC.  SMB2_TRANSPORT_CAPABILITIES, which lets a

@@ -46,8 +46,10 @@ Version 0.1 - unreleased
     -C is refused
 
   * smb: the session of a transfer that ended well is kept, logged in with its
-    share connected, and the next URL for the same server, user, password and
-    share is fetched on it (--forbid-reuse and --fresh-connect as for ssh).
+    share connected, and the next URL for the same server, user and password is
+    fetched on it (--forbid-reuse and --fresh-connect as for ssh).  A URL for
+    another share connects it on the same session, with a tree connect and no
+    login; a share the server refuses fails that transfer and keeps the session.
     A kept session that the server closed meanwhile is tried once more on a
     new one.  A transfer that the server refused for its file (not there, a
     directory, not allowed, in use) keeps its session as well, and so does

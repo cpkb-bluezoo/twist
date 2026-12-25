@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* The SMB 3.1.1 session layer; twist-int.h has the profile.
 
@@ -63,6 +64,8 @@ enum
   P_FAILED
 };
 
+#define TREES_MAX 8
+
 struct twist_smb_session
 {
   struct twist_smb_session_ops ops;
@@ -70,7 +73,19 @@ struct twist_smb_session
   struct twist_ntlm_rand rnd;
   struct twist_spnego *sp;
   struct twist_smb_parser *parser;
-  char unc[512];
+  char unc[512];		/* The share the session was made for.  */
+  char host[256];
+  /* The trees connected on the session, by share: another share is another
+     tree, made when a transfer asks for it.  A share that is not here is
+     connected (want_unc) when the session is idle.  */
+  struct
+  {
+    char unc[512];
+    uint32_t id;
+  } trees[TREES_MAX];
+  unsigned ntrees, evict;
+  char want_unc[512];
+  int retree;			/* A tree connect for want_unc is outstanding.  */
   int phase;
   int failed;
 
@@ -422,6 +437,37 @@ twist_smb_session_idle (const struct twist_smb_session *s)
   return s != NULL && s->phase == P_EST && !s->failed && s->nout == 0;
 }
 
+static int send_tree_connect (struct twist_smb_session *s, const char *unc);
+
+int
+twist_smb_session_share (struct twist_smb_session *s, const char *share)
+{
+  char unc[512];
+  unsigned i;
+  int rc;
+
+  if (!twist_smb_session_idle (s) || share == NULL || share[0] == 0
+      || snprintf (unc, sizeof unc, "\\\\%s\\%s", s->host, share)
+         >= (int) sizeof unc)
+    return TWIST_ERR_INVAL;
+  /* Shares are not told apart by case.  */
+  for (i = 0; i < s->ntrees; i++)
+    if (strcasecmp (s->trees[i].unc, unc) == 0)
+      {
+        s->info.tree_id = s->trees[i].id;
+        return 0;
+      }
+  memcpy (s->want_unc, unc, sizeof s->want_unc);
+  s->retree = 1;
+  rc = send_tree_connect (s, s->want_unc);
+  if (rc != TWIST_OK)
+    {
+      s->retree = 0;
+      return rc;
+    }
+  return 1;
+}
+
 void
 twist_smb_session_rebind (struct twist_smb_session *s, void *ops_user,
                           void *up_user)
@@ -505,7 +551,7 @@ send_session_setup (struct twist_smb_session *s, const uint8_t *tok, size_t len)
 }
 
 static int
-send_tree_connect (struct twist_smb_session *s)
+send_tree_connect (struct twist_smb_session *s, const char *unc)
 {
   uint8_t out[1024];
   struct twist_smb_req h;
@@ -514,7 +560,7 @@ send_tree_connect (struct twist_smb_session *s)
 
   if (rc != TWIST_OK)
     return rc;
-  rc = twist_smb_w_tree_connect (out, sizeof out, &n, &h, s->unc);
+  rc = twist_smb_w_tree_connect (out, sizeof out, &n, &h, unc);
   if (rc != TWIST_OK)
     return rc;
   s->phase = P_TREE;
@@ -893,17 +939,54 @@ finish_setup (struct twist_smb_session *s, const uint8_t *msg, size_t len)
                           &done);
   if (rc != TWIST_OK || !done)
     return TWIST_ERR_AUTH;
-  return send_tree_connect (s);
+  return send_tree_connect (s, s->unc);
+}
+
+/* Remember the tree of UNC.  When there is no room the oldest is forgotten: it
+   stays connected until the logoff, and a share that is asked for again is
+   connected again.  */
+static void
+note_tree (struct twist_smb_session *s, const char *unc, uint32_t id)
+{
+  unsigned i;
+
+  for (i = 0; i < s->ntrees; i++)
+    if (strcasecmp (s->trees[i].unc, unc) == 0)
+      break;
+  if (i == s->ntrees)
+    {
+      if (s->ntrees < TREES_MAX)
+        s->ntrees++;
+      else
+        i = s->evict++ % TREES_MAX;
+    }
+  snprintf (s->trees[i].unc, sizeof s->trees[i].unc, "%s", unc);
+  s->trees[i].id = id;
 }
 
 static int
 finish_tree (struct twist_smb_session *s)
 {
+  int rc = TWIST_OK;
+
   if (s->got_error)
-    return status_error (s->err_status);
-  if (s->hdr.status != TWIST_SMB_STATUS_SUCCESS || s->share_type != 1)
-    return TWIST_ERR_PROTOCOL;	/* Only a disk share is read.  */
+    rc = status_error (s->err_status);
+  else if (s->hdr.status != TWIST_SMB_STATUS_SUCCESS || s->share_type != 1)
+    rc = TWIST_ERR_PROTOCOL;	/* Only a disk share is read.  */
+  if (rc != TWIST_OK)
+    {
+      /* A second share that the server will not give is that transfer's
+         failure and not the session's: it goes on with the tree it had.  */
+      if (!s->retree || s->ops.tree_refused == NULL)
+        return rc;
+      s->retree = 0;
+      s->phase = P_EST;
+      s->ops.tree_refused (s->ops.user, rc);
+      return TWIST_OK;
+    }
   s->info.tree_id = s->hdr.tree_id;
+  note_tree (s, s->retree ? s->want_unc : s->unc, s->info.tree_id);
+  s->retree = 0;
   s->phase = P_EST;
   if (s->ops.established != NULL)
     s->ops.established (s->ops.user, s->info.tree_id);
@@ -1128,7 +1211,9 @@ twist_smb_session_new (const struct twist_smb_session_config *cfg,
   if (cfg->rnd != NULL)
     s->rnd = *cfg->rnd;
   if (snprintf (s->unc, sizeof s->unc, "\\\\%s\\%s", cfg->host, cfg->share)
-      >= (int) sizeof s->unc)
+      >= (int) sizeof s->unc
+      || snprintf (s->host, sizeof s->host, "%s", cfg->host)
+         >= (int) sizeof s->host)
     goto bad;
   s->sp = twist_spnego_new (cfg->domain, cfg->user, cfg->password, cfg->host,
                             cfg->rnd);
