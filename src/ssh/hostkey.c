@@ -58,6 +58,9 @@ struct twist_ssh_load
   char *knownhosts;		/* Named, or NULL for the default.  */
   char *home;
   char *keyfile;		/* Named, or NULL for the usual ones.  */
+  char *certfile;		/* The certificate that was named, or NULL for
+				   the one beside each key.  */
+  int cert_used;		/* A key had the named certificate.  */
   char *passphrase;
   char *user;			/* For the principals of a certificate.  */
   char host[256];
@@ -85,6 +88,7 @@ load_free (struct twist_ssh_load *l)
   free (l->knownhosts);
   free (l->home);
   free (l->keyfile);
+  free (l->certfile);
   free (l->user);
   if (l->passphrase != NULL)
     {
@@ -251,25 +255,43 @@ add_key (struct twist_ssh_load *l, gf_key *key)
 }
 
 
-/* The certificate beside the private key at PATH, if there is one: PATH with
-   -cert.pub added, as ssh looks for it.  A certificate that is there and good
-   is offered before the plain key.  One that is not good is left out and
-   said so, since the server will not say why it refused: the plain key is
-   still offered, and may be the one the server knows.  KEY is added in any
-   case.  */
+/* The certificate for the private key at PATH, if there is one: the one that
+   was named (--cert), else PATH with -cert.pub added, as ssh looks for it.  A
+   certificate that is there and good is offered before the plain key.  One
+   that is not good is left out and said so, since the server will not say why
+   it refused: the plain key is still offered, and may be the one the server
+   knows.  KEY is added in any case.
+
+   A named certificate is for one key.  Where the keys are the usual ones, the
+   others are not it, and say nothing; where one key was named, that it is not
+   its is said.  Having no key at all that it is for is said at the end
+   (load_keys).  */
 static void
 add_key_with_certificate (struct twist_ssh_load *l, gf_key *key,
                           const char *path)
 {
-  char cpath[1100];
+  char beside[1100];
+  const char *cpath;
   char *text;
   size_t n = 0;
   gf_key *cert = NULL, *both = NULL;
   const char *why = NULL;
 
-  if (snprintf (cpath, sizeof cpath, "%s-cert.pub", path) >= (int) sizeof cpath
-      || (text = read_file (cpath, &n)) == NULL)
+  if (l->certfile != NULL)
+    cpath = l->certfile;
+  else if (snprintf (beside, sizeof beside, "%s-cert.pub", path)
+           >= (int) sizeof beside)
     {
+      add_key (l, key);
+      return;
+    }
+  else
+    cpath = beside;
+  if ((text = read_file (cpath, &n)) == NULL)
+    {
+      if (l->certfile != NULL && l->cert_note[0] == 0)
+        snprintf (l->cert_note, sizeof l->cert_note,
+                  _("cannot read the certificate file %s"), cpath);
       add_key (l, key);
       return;
     }
@@ -285,8 +307,11 @@ add_key_with_certificate (struct twist_ssh_load *l, gf_key *key,
     snprintf (l->cert_note, sizeof l->cert_note,
               _("%s is not a usable certificate"), cpath);
   else if (gf_key_with_certificate (key, cert, &both) != GF_OK)
-    snprintf (l->cert_note, sizeof l->cert_note,
-              _("the certificate in %s is not for this key"), cpath);
+    {
+      if (l->certfile == NULL || l->keyfile != NULL)
+        snprintf (l->cert_note, sizeof l->cert_note,
+                  _("the certificate in %s is not for this key"), cpath);
+    }
   else if (gf_cert_check (cert, GF_CERT_USER, (uint64_t) time (NULL), &why)
            != GF_OK)
     {
@@ -305,6 +330,8 @@ add_key_with_certificate (struct twist_ssh_load *l, gf_key *key,
       gf_key_free (both);
       both = NULL;
     }
+  else
+    l->cert_used = 1;
   free (text);
   gf_key_free (cert);
   if (both != NULL)
@@ -378,6 +405,13 @@ load_keys (struct twist_ssh_load *l)
           l->skipped++;
         }
     }
+  /* A named certificate that no key has: it is not offered, and the server
+     will not say why the login failed.  */
+  if (l->certfile != NULL && !l->cert_used && l->nkeys > 0
+      && l->cert_note[0] == 0)
+    snprintf (l->cert_note, sizeof l->cert_note,
+              _("the certificate in %s is not for any of the keys"),
+              l->certfile);
 }
 
 /* ---- the job ---- */
@@ -456,6 +490,7 @@ twist_ssh_load_start (struct twist_ssh *s)
   l->knownhosts = copy_or_null (e->ssh_knownhosts);
   l->home = have_home ? twist_strdup (home) : NULL;
   l->keyfile = copy_or_null (e->sslkey);
+  l->certfile = copy_or_null (e->sslcert);
   l->passphrase = copy_or_null (e->keypasswd);
   l->user = copy_or_null (s->user);
   host_name (e->url, l->host, sizeof l->host);
@@ -463,6 +498,7 @@ twist_ssh_load_start (struct twist_ssh *s)
   if ((e->ssh_knownhosts != NULL && l->knownhosts == NULL)
       || (have_home && l->home == NULL)
       || (e->sslkey != NULL && l->keyfile == NULL)
+      || (e->sslcert != NULL && l->certfile == NULL)
       || (e->keypasswd != NULL && l->passphrase == NULL)
       || (s->user != NULL && l->user == NULL))
     {

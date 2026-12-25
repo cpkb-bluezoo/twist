@@ -90,6 +90,7 @@ struct server
   gf_key *authorized;		/* The user key the server accepts.  */
   const char *password;		/* The password it accepts, or NULL.  */
   int refuse_sftp;		/* Answer no to the subsystem request.  */
+  int statvfs;			/* Advertise statvfs and answer it.  */
   size_t max_read;		/* Most it answers a read with; 0: as asked.  */
   const uint8_t *file;
   size_t filelen;
@@ -664,6 +665,36 @@ sv_sftp_request (void *user, const gf_sftp_request *req)
         name.filename.len = 11;
         return gf_sftp_server_names (sv->sftp, req->id, 1, &name) != GF_OK;
       }
+    case GF_FXP_EXTENDED:
+      {
+        gf_sftp_ext_request x;
+        gf_sftp_statvfs v;
+
+        if (gf_sftp_request_extension (req, &x) == GF_OK
+            && x.which == GF_SFTPX_STATVFS)
+          {
+            snprintf (path, sizeof path, "%.*s", (int) x.path.len,
+                      (const char *) x.path.data);
+            log_op (sv, "statvfs", path, "", NULL);
+            if (strcmp (path, "/gone") == 0)
+              return gf_sftp_server_status (sv->sftp, req->id,
+                                            GF_FX_NO_SUCH_FILE, "") != GF_OK;
+            v.bsize = 4096;
+            v.frsize = 1024;
+            v.blocks = 1000;
+            v.bfree = 600;
+            v.bavail = 500;
+            v.files = 200;
+            v.ffree = 100;
+            v.favail = 90;
+            v.fsid = 77;
+            v.flag = GF_SFTP_ST_RDONLY;
+            v.namemax = 255;
+            return gf_sftp_server_statvfs (sv->sftp, req->id, &v) != GF_OK;
+          }
+        return gf_sftp_server_status (sv->sftp, req->id,
+                                      GF_FX_OP_UNSUPPORTED, "") != GF_OK;
+      }
     case GF_FXP_CLOSE:
       log_op (sv, "close", "", "", NULL);
       sv->closed_handle = 1;
@@ -700,6 +731,8 @@ sv_channel_request (void *user, const gf_chan_request *q)
     return 1;
   memset (&sc, 0, sizeof sc);
   memset (&se, 0, sizeof se);
+  if (sv->statvfs)
+    sc.extensions = gf_sftp_standard_extensions (&sc.nextensions);
   se.user = sv;
   se.request = sv_sftp_request;
   return gf_session_sftp_server (sv->s, q->id, &sc, &se, &sv->sftp) != GF_OK;
@@ -945,13 +978,15 @@ struct setup
   int create_dirs;		/* Make missing directories for an upload.  */
   int nobody;			/* -I.  */
   int headers;			/* Collect what goes to the header callback.  */
+  long file_mode, dir_mode;	/* The options for new files and directories;
+				   0: leave the default.  */
 };
 
 /* Every field, so that none is forgotten: URL, whether to check the host key,
    and the password; the rest is for the test to set.  */
 #define SETUP(url, verify, pw) \
   { (url), (verify), (pw), NULL, NULL, NULL, 0, NULL, 0, 0, 0, NULL, 0, NULL, NULL, 0, \
-    NULL, NULL, 0, 0, 0 }
+    NULL, NULL, 0, 0, 0, 0, 0 }
 
 /* The read callback for a streamed upload: it hands out the data in pieces
    of an awkward size.  */
@@ -1023,6 +1058,11 @@ start (struct world *w, struct server *sv, const struct setup *su)
     twist_transfer_setopt (transfer, TWISTOPT_CREATE_MISSING_DIRS, 1L);
   if (su->nobody)
     twist_transfer_setopt (transfer, TWISTOPT_NOBODY, 1L);
+  if (su->file_mode != 0)
+    twist_transfer_setopt (transfer, TWISTOPT_NEW_FILE_PERMS, su->file_mode);
+  if (su->dir_mode != 0)
+    twist_transfer_setopt (transfer, TWISTOPT_NEW_DIRECTORY_PERMS,
+                           su->dir_mode);
   if (su->headers)
     twist_transfer_setopt (transfer, TWISTOPT_HEADERFUNCTION, header_collect);
   w->sv = sv;
@@ -2288,6 +2328,127 @@ test_create_dirs (void)
          "a download does not make directories");
   twist_transfer_free (transfer);
   server_free (&sv);
+}
+
+/* TWISTOPT_NEW_FILE_PERMS and TWISTOPT_NEW_DIRECTORY_PERMS: what an upload and
+   a made directory are created with, and what the option takes.  */
+static void
+test_new_modes (void)
+{
+  static uint8_t body[] = "mode";
+  struct server sv;
+  struct world w;
+  struct twist_transfer *transfer;
+  struct setup su = SETUP ("sftp://alice@127.0.0.1/newa/up.bin", 0, "secret");
+  struct twist_slist *pre;
+
+  su.upload = body;
+  su.upload_len = sizeof body;
+  su.create_dirs = 1;
+  su.file_mode = 0600;
+  su.dir_mode = 0750;
+  check (server_new (&sv) == 0, "server");
+  transfer = run (&w, &sv, &su);
+  check (transfer->done && transfer->result == TWIST_OK
+         && sv.up_perms == 0600, "the file mode is the one given");
+  check (sv.nops > 1 && strcmp (sv.ops[1].what, "mkdir") == 0
+         && sv.ops[1].attrs.flags == GF_FILEXFER_ATTR_PERMISSIONS
+         && sv.ops[1].attrs.permissions == 0750,
+         "the mode of a made directory is the one given");
+  twist_transfer_free (transfer);
+  server_free (&sv);
+
+  /* The directory mode is the one a mkdir command uses too.  */
+  su.create_dirs = 0;
+  su.upload = NULL;
+  su.url = "sftp://alice@127.0.0.1/data.bin";
+  check (server_new (&sv) == 0, "server 2");
+  pre = commands ("mkdir /q", NULL, NULL);
+  transfer = quote_run (&w, &sv, &su, pre, NULL);
+  check (transfer->done && transfer->result == TWIST_OK
+         && op_is (&sv, 0, "mkdir", "/q", "")
+         && sv.ops[0].attrs.permissions == 0750, "a mkdir command");
+  twist_transfer_free (transfer);
+  server_free (&sv);
+  twist_slist_free_all (pre);
+
+  /* A mode that is the setuid, setgid and sticky bits is allowed; one that is
+     not a mode at all is not, and leaves the one there was.  */
+  transfer = twist_transfer_new ();
+  check (twist_transfer_setopt (transfer, TWISTOPT_NEW_FILE_PERMS, 07777L)
+         == TWIST_OK && transfer->new_file_perms == 07777, "07777 is a mode");
+  check (twist_transfer_setopt (transfer, TWISTOPT_NEW_FILE_PERMS, 0L)
+         == TWIST_OK && transfer->new_file_perms == 0, "0 is a mode");
+  check (twist_transfer_setopt (transfer, TWISTOPT_NEW_FILE_PERMS, 010000L)
+         == TWIST_ERR_INVAL && transfer->new_file_perms == 0,
+         "010000 is not");
+  check (twist_transfer_setopt (transfer, TWISTOPT_NEW_DIRECTORY_PERMS, -1L)
+         == TWIST_ERR_INVAL && transfer->new_dir_perms == 0755,
+         "-1 is not, and the default stays");
+  twist_transfer_free (transfer);
+}
+
+/* The statvfs quote command: the server's numbers, a line each, to the header
+   output, and the errors that it can come to.  */
+static void
+test_quote_statvfs (void)
+{
+  static const char want[] = "f_bsize: 4096\nf_frsize: 1024\n"
+    "f_blocks: 1000\nf_bfree: 600\nf_bavail: 500\nf_files: 200\n"
+    "f_ffree: 100\nf_favail: 90\nf_fsid: 77\nf_flag: 1\nf_namemax: 255\n";
+  struct server sv;
+  struct world w;
+  struct twist_transfer *transfer;
+  struct setup su = SETUP ("sftp://alice@127.0.0.1/data.bin", 0, "secret");
+  struct twist_slist *pre;
+
+  su.headers = 1;
+  check (server_new (&sv) == 0, "server");
+  sv.statvfs = 1;
+  pre = commands ("statvfs /srv", NULL, NULL);
+  transfer = quote_run (&w, &sv, &su, pre, NULL);
+  check (transfer->done && transfer->result == TWIST_OK
+         && op_is (&sv, 0, "statvfs", "/srv", "")
+         && strcmp (hdr_text, want) == 0, "statvfs gives the numbers");
+  twist_transfer_free (transfer);
+  server_free (&sv);
+  twist_slist_free_all (pre);
+
+  /* A path the server will not answer for is a failed command, 21.  */
+  check (server_new (&sv) == 0, "server 2");
+  sv.statvfs = 1;
+  pre = commands ("statvfs /gone", NULL, NULL);
+  transfer = quote_run (&w, &sv, &su, pre, NULL);
+  check (transfer->done && transfer->result == TWIST_ERR_QUOTE
+         && transfer->proto_status == 21 && hdr_len == 0
+         && detail_has (transfer, "statvfs command failed"),
+         "statvfs of a path that is not there");
+  twist_transfer_free (transfer);
+  server_free (&sv);
+  twist_slist_free_all (pre);
+
+  /* A server without the extension: the same, with the reason, and a command
+     marked * goes on.  */
+  check (server_new (&sv) == 0, "server 3");
+  pre = commands ("statvfs /srv", NULL, NULL);
+  transfer = quote_run (&w, &sv, &su, pre, NULL);
+  check (transfer->done && transfer->result == TWIST_ERR_QUOTE
+         && transfer->proto_status == 21 && hdr_len == 0
+         && detail_has (transfer, "statvfs extension"),
+         "a server without statvfs");
+  twist_transfer_free (transfer);
+  server_free (&sv);
+  twist_slist_free_all (pre);
+
+  check (server_new (&sv) == 0, "server 4");
+  pre = commands ("*statvfs /srv", NULL, NULL);
+  transfer = quote_run (&w, &sv, &su, pre, NULL);
+  check (transfer->done && transfer->result == TWIST_OK
+         && strcmp (ops_text (&sv), "open /data.bin|close") == 0,
+         "* goes on without it");
+  twist_transfer_free (transfer);
+  server_free (&sv);
+  twist_slist_free_all (pre);
 }
 
 /* A source that gives some data and then fails to read: an end of file would
@@ -6172,6 +6333,8 @@ run_tests (void)
   test_quote_only ();
   test_quote_with_list_and_upload ();
   test_create_dirs ();
+  test_new_modes ();
+  test_quote_statvfs ();
   test_download_resume ();
   test_ranges ();
   test_listing ();

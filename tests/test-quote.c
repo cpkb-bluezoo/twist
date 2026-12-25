@@ -68,6 +68,13 @@ test_commands (void)
   check (parse ("rmdir d", &q, err, sizeof err) == TWIST_OK
          && q.cmd == TWIST_Q_RMDIR, "rmdir");
   twist_quote_clear (&q);
+  check (parse ("statvfs /some/dir", &q, err, sizeof err) == TWIST_OK
+         && q.cmd == TWIST_Q_STATVFS && paths_are (&q, "/some/dir", NULL),
+         "statvfs");
+  twist_quote_clear (&q);
+  check (parse ("statvfs", &q, err, sizeof err) == TWIST_ERR_INVAL
+         && strstr (err, "Supply parameter") != NULL, "statvfs needs a path");
+  twist_quote_clear (&q);
   check (parse ("rename old new", &q, err, sizeof err) == TWIST_OK
          && q.cmd == TWIST_Q_RENAME && paths_are (&q, "old", "new"), "rename");
   twist_quote_clear (&q);

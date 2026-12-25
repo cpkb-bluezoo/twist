@@ -75,6 +75,8 @@ twist_transfer_new (void)
   transfer->telnet_input_fd = -1;
   transfer->read_fd = -1;
   transfer->write_fd = -1;
+  transfer->new_file_perms = 0644;
+  transfer->new_dir_perms = 0755;
   pthread_mutex_init (&transfer->xmu, NULL);
   transfer->pipewait = 1;
   return transfer;
@@ -424,6 +426,19 @@ twist_transfer_setopt (twist_transfer *transfer, int opt, ...)
       break;
     case TWISTOPT_POSTQUOTE:
       transfer->postquote = va_arg (ap, struct twist_slist *);
+      break;
+    case TWISTOPT_NEW_FILE_PERMS:
+    case TWISTOPT_NEW_DIRECTORY_PERMS:
+      {
+        long mode = va_arg (ap, long);
+
+        if (mode < 0 || mode > 07777)
+          rc = TWIST_ERR_INVAL;
+        else if (opt == TWISTOPT_NEW_FILE_PERMS)
+          transfer->new_file_perms = (unsigned) mode;
+        else
+          transfer->new_dir_perms = (unsigned) mode;
+      }
       break;
     case TWISTOPT_CREATE_MISSING_DIRS:
       transfer->create_missing_dirs = va_arg (ap, long) != 0;

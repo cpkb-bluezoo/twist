@@ -358,7 +358,7 @@ usage (void)
   fputs (_("  -Q, --quote CMD         run an sftp command before the transfer, or after\n"
            "                          it with a - before it; a * lets it fail\n"),
          stdout);
-  fputs (_("      --ftp-create-dirs   make the directories of an sftp or smb upload\n"),
+  fputs (_("      --ftp-create-dirs   make the directories of an sftp, scp or smb upload\n"),
          stdout);
   fputs (_("      --limit-rate SPEED  keep to SPEED bytes a second, with k, M, G\n"),
          stdout);
@@ -408,6 +408,10 @@ usage (void)
   fputs (_("      --tls-max VERSION   use no TLS newer than 1.2 or 1.3\n"),
          stdout);
   fputs (_("      --fips              run the cryptography in its FIPS profile\n"),
+         stdout);
+  fputs (_("      --create-file-mode MODE  mode of a file an sftp or scp upload makes\n"),
+         stdout);
+  fputs (_("      --create-dir-mode MODE   mode of a directory sftp or scp makes\n"),
          stdout);
   fputs (_("      --dns-order LIST    DNS transports (default doq,dot,doh,udp)\n"),
          stdout);
@@ -2226,6 +2230,18 @@ job_prepare (struct cli_run *run, struct cli_next *next, struct cli_job **out)
          memory first.  */
       job->ustream.fd = strcmp (upload, "-") == 0 ? STDIN_FILENO
                         : open (upload, O_RDONLY);
+      /* A directory opens, and then every read of it fails: say so now, as
+         for a file that is not there.  */
+      if (job->ustream.fd >= 0 && job->ustream.fd != STDIN_FILENO)
+        {
+          struct stat st;
+
+          if (fstat (job->ustream.fd, &st) == 0 && S_ISDIR (st.st_mode))
+            {
+              close (job->ustream.fd);
+              job->ustream.fd = -1;
+            }
+        }
       if (job->ustream.fd < 0)
         {
           char msg[256];
@@ -2391,16 +2407,21 @@ job_prepare (struct cli_run *run, struct cli_next *next, struct cli_job **out)
                          op->limit_rate);
   twist_transfer_setopt (transfer, TWISTOPT_MAX_SEND_SPEED_LARGE,
                          op->limit_rate);
-  /* Only an sftp URL takes them; to any other they mean nothing, so a command line of several kinds of URL works.  */
+  /* Only an sftp or scp URL takes them (scp is the same transfer over SFTP);
+     to any other they mean nothing, so a command line of several kinds of URL
+     works.  */
   twist_transfer_setopt (transfer, TWISTOPT_QUOTE,
-                         strncmp (job->use_url, "sftp://",
-                                  7) == 0 ? op->quote : NULL);
+                         strncmp (job->use_url, "sftp://", 7) == 0
+                         || strncmp (job->use_url, "scp://", 6) == 0
+                         ? op->quote : NULL);
   twist_transfer_setopt (transfer, TWISTOPT_POSTQUOTE,
                          strncmp (job->use_url, "sftp://", 7) == 0
+                         || strncmp (job->use_url, "scp://", 6) == 0
                          ? op->postquote : NULL);
   twist_transfer_setopt (transfer, TWISTOPT_CREATE_MISSING_DIRS,
                          op->ftp_create_dirs
                          && (strncmp (job->use_url, "sftp://", 7) == 0
+                             || strncmp (job->use_url, "scp://", 6) == 0
                              || strncmp (job->use_url, "smb://", 6) == 0)
                          ? 1L : 0L);
   if (job->wfd >= 0)
@@ -2872,6 +2893,23 @@ option_name (const struct option *longs, int val)
   return "?";
 }
 
+/* An octal mode, 0 to 7777, as chmod takes it.  0 if it is one.  */
+static int
+parse_mode (const char *s, long *out)
+{
+  char *end;
+  long v;
+
+  if (s == NULL || s[0] < '0' || s[0] > '7')
+    return -1;
+  errno = 0;
+  v = strtol (s, &end, 8);
+  if (errno != 0 || *end != 0 || v < 0 || v > 07777)
+    return -1;
+  *out = v;
+  return 0;
+}
+
 /* Whether --fips is among the arguments.  The profile of the cryptography is
    chosen once, when it is started, which is before the options are read, so
    they are looked at for this one first.  Only the whole name counts, and
@@ -3010,6 +3048,8 @@ main (int argc, char **argv)
     { "tlsv1.3", no_argument, NULL, 213 },
     { "tls-max", required_argument, NULL, 214 },
     { "fips", no_argument, NULL, 215 },
+    { "create-file-mode", required_argument, NULL, 216 },
+    { "create-dir-mode", required_argument, NULL, 217 },
     { "dns-order", required_argument, NULL, 8 },
     { "doh-url", required_argument, NULL, 13 },
     { "doh-insecure", no_argument, NULL, 14 },
@@ -3667,6 +3707,25 @@ main (int argc, char **argv)
               suggest ();
               status = 2;
             }
+          break;
+        case 216:
+        case 217:
+          {
+            long mode;
+
+            if (parse_mode (optarg, &mode) != 0)
+              {
+                diag_code (2, c == 216
+                           ? _("--create-file-mode: an octal mode from 0 to "
+                               "7777 is expected")
+                           : _("--create-dir-mode: an octal mode from 0 to "
+                               "7777 is expected"));
+                status = 2;
+                break;
+              }
+            op_set_long (op, c == 216 ? TWISTOPT_NEW_FILE_PERMS
+                                      : TWISTOPT_NEW_DIRECTORY_PERMS, mode);
+          }
           break;
         case 215:
           /* The profile is chosen before anything is started, so the option

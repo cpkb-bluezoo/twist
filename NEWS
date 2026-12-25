@@ -6,6 +6,14 @@ Please send Twist bug reports to <dog@gnu.org>
 
 Version 0.1 - unreleased
 
+  * sftp and scp: -Q takes the statvfs command (the server's numbers to the
+    header output), and scp URLs take -Q commands and --ftp-create-dirs, as
+    they are the same transfer; --create-file-mode and --create-dir-mode
+    (TWISTOPT_NEW_FILE_PERMS, TWISTOPT_NEW_DIRECTORY_PERMS) set the mode of
+    what an upload makes, 0644 and 0755 by default; --cert names the SSH
+    user certificate of a key that has none beside it.  An upload of a
+    directory (-T DIR) is status 26 for these URLs, as it is for the others
+
   * --fips (twist_global_init_fips) runs the cryptography in its FIPS profile,
     and stops, with status 2, if it cannot be had; a system in FIPS mode runs
     it without being asked.  NTLM (so smb and smbs) and MD5 for HTTP Digest

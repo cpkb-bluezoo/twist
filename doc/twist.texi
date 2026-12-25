@@ -501,7 +501,13 @@ the lists.  A command that fails ends the transfer with @code{TWIST_ERR_QUOTE},
 unless its line starts with @samp{*}.  @xref{SFTP and SCP}.
 @item TWISTOPT_CREATE_MISSING_DIRS
 A long: an upload to a path whose directories are not there makes them, with
-mode 0755, and goes on.
+mode 0755 (@code{TWISTOPT_NEW_DIRECTORY_PERMS}), and goes on.
+@item TWISTOPT_NEW_FILE_PERMS
+@itemx TWISTOPT_NEW_DIRECTORY_PERMS
+A long, from 0 to 07777: the permissions of a file that an @code{sftp} or
+@code{scp} upload creates (default 0644), and of a directory that is made, by
+@code{TWISTOPT_CREATE_MISSING_DIRS} or a @code{mkdir} quote command (default
+0755).  Anything else is @code{TWIST_ERR_INVAL}.
 @end table
 
 @subheading telnet
@@ -1371,8 +1377,14 @@ limit.  A limit cannot be kept over HTTP/3 or for @code{tftp}: an https URL
 uses HTTP/2 or HTTP/1 instead, @option{--http3-only} fails, and a @code{tftp}
 URL is refused with status 2, rather than the limit being ignored.
 @item --ftp-create-dirs
-Make the directories an @code{sftp} or @code{smb} upload needs (with mode 0755
-for @code{sftp}).
+Make the directories an @code{sftp}, @code{scp} or @code{smb} upload needs (with
+mode 0755 for @code{sftp} and @code{scp}, or @option{--create-dir-mode}).
+@item --create-file-mode @var{mode}
+@itemx --create-dir-mode @var{mode}
+The permissions, in octal from 0 to 7777, of a file that an @code{sftp} or
+@code{scp} upload creates (default 0644) and of a directory that is made
+(default 0755).  The server's umask may take bits away.  Anything that is not
+a mode is exit status 2.
 @item -a
 @itemx --append
 An upload adds to the remote file and does not replace it (@code{ftp}: APPE;
@@ -1492,7 +1504,8 @@ was given, it is presented.
 @item --key @var{file}
 Private key for @option{--cert}.  For @code{sftp} and @code{scp} it is the
 private key to log in with, and it is used alone: an ssh-agent is not asked
-(@pxref{SFTP and SCP}).
+(@pxref{SFTP and SCP}).  For those, @option{--cert} names the OpenSSH user
+certificate of the key instead.
 @item --pass @var{phrase}
 Passphrase for the private key file, for the formats twist can decrypt
 (@pxref{SFTP and SCP}).
@@ -2315,7 +2328,8 @@ keeps the brackets and the zone, and an HTTP request names the host in its
 
 @option{-Q @var{command}} runs a command on the server before the transfer,
 and @option{-Q -@var{command}} after it, if it succeeded.  An @code{sftp} URL
-takes them; an @code{scp} URL, like any other kind, ignores them.  They run
+takes them, and so does an @code{scp} URL, which is the same transfer; any other
+kind ignores them.  They run
 one at a time, in the order given, and the first the server refuses ends the
 transfer with status 21 and a message that says which command and why.  A
 @samp{*} before a command (@samp{-Q '*rm old'}) lets the server refuse it.  A
@@ -2347,10 +2361,20 @@ Make @var{link} a symbolic link to @var{source}.
 @itemx rmdir @var{dir}
 @itemx rm @var{file}
 @itemx rename @var{from} @var{to}
-As the names say.  @code{mkdir} makes a directory with mode 0755.
+As the names say.  @code{mkdir} makes a directory with mode 0755, or the mode
+of @option{--create-dir-mode}.
 @item pwd
 The server's current directory (its home), written to the header output
 (@option{-D}, @option{-i}) as @samp{257 "/home/me" is current directory.}
+@item statvfs @var{path}
+What the server says of the file system that holds @var{path}, to the header
+output, a line for each number in the names of @code{statvfs (3)}:
+@samp{f_bsize: 4096}, and in this order @code{f_frsize}, @code{f_blocks},
+@code{f_bfree}, @code{f_bavail}, @code{f_files}, @code{f_ffree},
+@code{f_favail}, @code{f_fsid}, @code{f_flag} and @code{f_namemax}.  The
+numbers are those of the server, in the unit that @code{f_frsize} gives.  This
+is an extension of OpenSSH's, which not every server has: without it the
+command fails (status 21), unless it begins with @samp{*}.
 @end table
 
 @option{-I} runs the commands and looks at the file, and transfers nothing:
@@ -2358,6 +2382,12 @@ status 78 if it is not there.  That is a way to run commands alone.
 @option{--ftp-create-dirs} makes the directories of the path of an upload
 that are not there, from the top, and tries again; a directory that is there
 is left, and if making them does not help the error is the upload's.
+
+A file an upload makes has mode 0644 and a directory 0755, as the server's umask
+allows.  @option{--create-file-mode @var{mode}} and
+@option{--create-dir-mode @var{mode}} change them; the mode is octal, from 0 to
+7777, and a directory's is also that of the directories that
+@option{--ftp-create-dirs} makes and of a @code{mkdir} command.
 
 @subheading Rate limits
 
@@ -2400,7 +2430,12 @@ attempts, as it does for @command{ssh}.
 
 A key may have an OpenSSH user certificate, as @command{ssh} finds it: the
 file of the key with @file{-cert.pub} added (@file{~/.ssh/id_ed25519-cert.pub},
-or @file{key-cert.pub} for @option{--key key}).  The certificate is offered
+or @file{key-cert.pub} for @option{--key key}).  A certificate that is
+somewhere else is named with @option{--cert}, as @command{ssh} does with
+@code{CertificateFile}: it is then the only one looked for, and it goes with
+the key that it is for, which is the one named by @option{--key} or else the
+first of the usual ones that it fits.  If it is for none of them, or cannot be
+read, the message says so.  The certificate is offered
 before the key, which is still offered after it.  A certificate that cannot
 be used is not offered, because the server only says that it refused: if the
 login then fails the message says that the certificate has expired, is not yet

@@ -970,9 +970,11 @@ A
 .B *
 before it lets the server refuse it.
 The commands are chmod, chown, chgrp, atime, mtime, ln, symlink, mkdir, pwd,
-rename, rm and rmdir.
+rename, rm, rmdir and statvfs.
+statvfs writes the server's numbers to the header output, a line for each, as
+f_bsize: 4096.
 A command that fails exits 21.
-For sftp only.
+For sftp and scp.
 .TP
 .BI \-\-limit\-rate " speed"
 Keep to
@@ -1158,6 +1160,10 @@ Private key for
 .BR \-\-cert .
 For sftp and scp, the private key to log in with.
 It is used alone: an ssh-agent is not asked.
+For those,
+.B \-\-cert
+names the OpenSSH user certificate of the key, where it is not beside it as
+KEY-cert.pub.
 Without it, the keys in the agent named by
 .B SSH_AUTH_SOCK
 are tried first, then those in
@@ -1234,6 +1240,15 @@ Run the cryptography in its FIPS profile.  Exit status 2, before anything is
 done, if the profile cannot be had (libgcrypt, and GnuTLS or AWS-LC, must be in
 FIPS mode).  NTLM, so smb and smbs, is then refused, and HTTP Digest is left
 with SHA-256.  The option must be given whole, not abbreviated.
+.TP
+.BI \-\-create-file-mode " mode"
+The permissions, in octal from 0 to 7777, of a file that an sftp or scp upload
+creates.  The default is 0644; the server's umask may take bits away.
+.TP
+.BI \-\-create-dir-mode " mode"
+The permissions of a directory that sftp or scp makes, for
+.B \-\-ftp-create-dirs
+or a mkdir command.  The default is 0755.
 .TP
 .BI \-\-mail-from " address"
 SMTP sender.  Repeat

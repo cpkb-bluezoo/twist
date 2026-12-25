@@ -161,6 +161,8 @@ struct twist_transfer
   struct twist_slist *telnet_options;	/* Borrowed too.  */
   int telnet_input_fd;		/* TWISTOPT_TELNET_INPUT_FD; -1: none.  */
   int create_missing_dirs;
+  unsigned new_file_perms;	/* TWISTOPT_NEW_FILE_PERMS; default 0644.  */
+  unsigned new_dir_perms;	/* TWISTOPT_NEW_DIRECTORY_PERMS; default 0755.  */
   char *ssh_agent_socket;
   long timeout_ms;
   long connect_timeout_ms;

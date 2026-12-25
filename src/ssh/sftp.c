@@ -87,8 +87,6 @@
 #define TAG_MKDIR ((void *) 8)
 #define TAG_WRITE 16u
 
-#define NEW_FILE_MODE 0644
-#define NEW_DIR_MODE 0755
 
 struct slot
 {
@@ -1264,7 +1262,7 @@ open_file (struct twist_sftp_xfer *g)
       if (!g->resume)
         flags |= GF_FXF_TRUNC;
       attrs.flags = GF_FILEXFER_ATTR_PERMISSIONS;
-      attrs.permissions = NEW_FILE_MODE;
+      attrs.permissions = g->ssh->transfer->new_file_perms;
     }
   if (sent (g, gf_sftp_client_open (g->client, g->path, flags, &attrs, TAG_OPEN, NULL))
       != GF_OK)
@@ -1339,7 +1337,7 @@ transfer_done (struct twist_sftp_xfer *g)
 /* ---- making the directories of an upload ---- */
 
 /* The directories above the file, one at a time from the top, then the open
-   again.  Each is made with mode 0755; a failure is not looked at, since a
+   again.  Each is made with the mode of new directories; a failure is not looked at, since a
    directory that is there already is refused as well, and the open says
    whether it all worked.  */
 static void
@@ -1373,7 +1371,7 @@ make_next_dir (struct twist_sftp_xfer *g)
   dir[slash - p] = 0;
   memset (&attrs, 0, sizeof attrs);
   attrs.flags = GF_FILEXFER_ATTR_PERMISSIONS;
-  attrs.permissions = NEW_DIR_MODE;
+  attrs.permissions = g->ssh->transfer->new_dir_perms;
   if (sent (g, gf_sftp_client_mkdir (g->client, dir, &attrs, TAG_MKDIR, NULL))
       != GF_OK)
     fail (g, TWIST_ERR_PROTOCOL, _("the SFTP request failed"));
@@ -1417,6 +1415,8 @@ quote_name (enum twist_quote_cmd cmd)
       return "chgrp";
     case TWIST_Q_ATIME:
       return "atime";
+    case TWIST_Q_STATVFS:
+      return "statvfs";
     default:
       return "mtime";
     }
@@ -1436,7 +1436,7 @@ quote_issue (struct twist_sftp_xfer *g)
     {
     case TWIST_Q_MKDIR:
       attrs.flags = GF_FILEXFER_ATTR_PERMISSIONS;
-      attrs.permissions = NEW_DIR_MODE;
+      attrs.permissions = g->ssh->transfer->new_dir_perms;
       rc = gf_sftp_client_mkdir (c, q->a, &attrs, TAG_QUOTE, NULL);
       break;
     case TWIST_Q_RM:
@@ -1459,6 +1459,19 @@ quote_issue (struct twist_sftp_xfer *g)
       attrs.flags = GF_FILEXFER_ATTR_PERMISSIONS;
       attrs.permissions = q->num;
       rc = gf_sftp_client_setstat (c, q->a, &attrs, TAG_QUOTE, NULL);
+      break;
+    case TWIST_Q_STATVFS:
+      rc = gf_sftp_client_statvfs (c, q->a, TAG_QUOTE, NULL);
+      if (rc == GF_ERR_UNSUPPORTED)
+        {
+          /* An extension of OpenSSH's: not every server has it.  */
+          if (q->ignore)
+            quote_next (g);
+          else
+            quote_fail (g, _("statvfs command failed: the server does not "
+                             "have the statvfs extension"));
+          return GF_OK;
+        }
       break;
     default:
       /* The owner and the group go together on the wire, and so do the two
@@ -1561,6 +1574,40 @@ quote_pwd (struct twist_sftp_xfer *g, const gf_sftp_response *r)
     }
 }
 
+/* statvfs: what the server says of the file system, a line for each number,
+   in the names of statvfs (3), to the header callback.  Numbers only, so the
+   server's text is not in it.  */
+static void
+quote_statvfs (struct twist_sftp_xfer *g, const gf_sftp_response *r)
+{
+  struct twist_transfer *e = g->ssh->transfer;
+  gf_sftp_statvfs sv;
+  char line[64];
+  size_t i;
+  const struct
+  {
+    const char *name;
+    const uint64_t *value;
+  } fields[] = {
+    { "f_bsize", &sv.bsize }, { "f_frsize", &sv.frsize },
+    { "f_blocks", &sv.blocks }, { "f_bfree", &sv.bfree },
+    { "f_bavail", &sv.bavail }, { "f_files", &sv.files },
+    { "f_ffree", &sv.ffree }, { "f_favail", &sv.favail },
+    { "f_fsid", &sv.fsid }, { "f_flag", &sv.flag },
+    { "f_namemax", &sv.namemax }
+  };
+
+  if (e->header_cb == NULL || !gf_sftp_response_statvfs (r, &sv))
+    return;
+  for (i = 0; i < sizeof fields / sizeof fields[0]; i++)
+    {
+      int n = snprintf (line, sizeof line, "%s: %llu\n", fields[i].name,
+                        (unsigned long long) *fields[i].value);
+
+      e->header_cb (line, 1, (size_t) n, e->header_data);
+    }
+}
+
 static void
 quote_response (struct twist_sftp_xfer *g, const gf_sftp_response *r)
 {
@@ -1568,6 +1615,8 @@ quote_response (struct twist_sftp_xfer *g, const gf_sftp_response *r)
 
   if (g->q.cmd == TWIST_Q_PWD)
     ok = r->type == GF_FXP_NAME;
+  else if (g->q.cmd == TWIST_Q_STATVFS)
+    ok = r->type == GF_FXP_EXTENDED_REPLY;
   else if (g->q_step == 0 && (g->q.cmd == TWIST_Q_CHOWN
                               || g->q.cmd == TWIST_Q_CHGRP
                               || g->q.cmd == TWIST_Q_ATIME
@@ -1590,6 +1639,8 @@ quote_response (struct twist_sftp_xfer *g, const gf_sftp_response *r)
     }
   if (g->q.cmd == TWIST_Q_PWD)
     quote_pwd (g, r);
+  else if (g->q.cmd == TWIST_Q_STATVFS)
+    quote_statvfs (g, r);
   else if (g->q_step == 0 && (g->q.cmd == TWIST_Q_CHOWN
                               || g->q.cmd == TWIST_Q_CHGRP
                               || g->q.cmd == TWIST_Q_ATIME

@@ -137,7 +137,8 @@ enum twist_quote_cmd
   TWIST_Q_PWD,
   TWIST_Q_RENAME,
   TWIST_Q_RM,
-  TWIST_Q_RMDIR
+  TWIST_Q_RMDIR,
+  TWIST_Q_STATVFS
 };
 
 struct twist_quote

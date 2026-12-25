@@ -57,7 +57,8 @@ static const struct
   { "pwd", TWIST_Q_PWD, 0 },
   { "rename", TWIST_Q_RENAME, 2 },
   { "rm", TWIST_Q_RM, 1 },
-  { "rmdir", TWIST_Q_RMDIR, 1 }
+  { "rmdir", TWIST_Q_RMDIR, 1 },
+  { "statvfs", TWIST_Q_STATVFS, 1 }
 };
 
 void

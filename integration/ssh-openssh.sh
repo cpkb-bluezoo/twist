@@ -623,7 +623,45 @@ rc=$?
 check "$([ $rc -eq 67 ] && grep -q 'not for the user' "$work/err" && echo ok)" \
   "a certificate for another user gives 67 and says so (exit $rc)"
 
-# 18. Quote commands (-Q) and --ftp-create-dirs, for sftp.  Before the
+# 17b. A certificate that is named (--cert), where none is beside the key.  The
+# key is in a file with no -cert.pub next to it, so the login works only if the
+# certificate that was named is the one offered.
+cp "$work/certkey" "$work/bare-certkey"
+chmod 600 "$work/bare-certkey"
+rm -f "$work/out"
+t -k --key "$work/bare-certkey" --cert "$work/certkey-cert.pub" -o "$work/out" \
+  "sftp://$user@$base$work/srv/small.txt"
+rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$work/out")" = small ]
+check "$([ $? -eq 0 ] && echo ok)" "a named certificate for a named key (exit $rc)"
+cp "$work/bare-certkey" "$work/home/.ssh/id_ed25519"
+rm -f "$work/out"
+t -k --cert "$work/certkey-cert.pub" -o "$work/out" \
+  "sftp://$user@$base$work/srv/small.txt"
+rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$work/out")" = small ]
+check "$([ $? -eq 0 ] && echo ok)" "a named certificate for the usual key (exit $rc)"
+rm -f "$work/home/.ssh/id_ed25519"
+# A key the server does not know, with a certificate that is another key's.
+t -k --key "$work/otherkey" --cert "$work/certkey-cert.pub" -o /dev/null \
+  "sftp://$user@$base$work/srv/small.txt" 2> "$work/err"
+rc=$?
+check "$([ $rc -eq 67 ] && grep -q 'is not for this key' "$work/err" && echo ok)" \
+  "a named certificate that is another key's gives 67 and says so (exit $rc)"
+t -k --key "$work/otherkey" --cert "$work/no-such-cert.pub" -o /dev/null \
+  "sftp://$user@$base$work/srv/small.txt" 2> "$work/err"
+rc=$?
+check "$([ $rc -eq 67 ] && grep -q 'cannot read the certificate file' "$work/err" && echo ok)" \
+  "a named certificate that is not there is said so (exit $rc)"
+cp "$work/otherkey" "$work/home/.ssh/id_ed25519"
+t -k --cert "$work/certkey-cert.pub" -o /dev/null \
+  "sftp://$user@$base$work/srv/small.txt" 2> "$work/err"
+rc=$?
+check "$([ $rc -eq 67 ] && grep -q 'not for any of the keys' "$work/err" && echo ok)" \
+  "a named certificate that no usual key has is said so (exit $rc)"
+rm -f "$work/home/.ssh/id_ed25519"
+
+# 18. Quote commands (-Q) and --ftp-create-dirs, for sftp and scp.  Before the
 # transfer, or after with a dash; * lets the server refuse; a failure is 21.
 q="sftp://$user@$base$work/srv/small.txt"
 rm -rf "$work/srv/qdir" "$work/srv/qdir2" "$work/srv/qa" "$work/srv/qb"
@@ -684,11 +722,76 @@ rc=$?
 check "$([ $rc -eq 0 ] && grep -q '^257 ".*" is current directory\.' "$work/hdr" && echo ok)" \
   "pwd goes to the header output (exit $rc)"
 
-# scp does not take them.
-t -k --key "$work/userkey" -Q "mkdir $work/srv/qscp" -o /dev/null \
+# scp is the same transfer over SFTP, and takes them.  A command that is
+# refused is 21 there too.
+rm -rf "$work/srv/qscp" "$work/srv/qscp2"
+t -k --key "$work/userkey" -Q "mkdir $work/srv/qscp" \
+  -Q "-rename $work/srv/qscp $work/srv/qscp2" -o /dev/null \
   "scp://$user@$base$work/srv/small.txt"
 rc=$?
-check "$([ $rc -eq 0 ] && [ ! -e "$work/srv/qscp" ] && echo ok)" "scp ignores -Q (exit $rc)"
+check "$([ $rc -eq 0 ] && [ -d "$work/srv/qscp2" ] && [ ! -e "$work/srv/qscp" ] \
+  && echo ok)" "scp takes -Q, before and after (exit $rc)"
+rmdir "$work/srv/qscp2" 2>/dev/null
+t -k --key "$work/userkey" -Q "rm $work/srv/nonexistent" -o /dev/null \
+  "scp://$user@$base$work/srv/small.txt" 2> "$work/err"
+rc=$?
+check "$([ $rc -eq 21 ] && grep -q 'rm command failed' "$work/err" && echo ok)" \
+  "a command refused over scp gives 21 (exit $rc)"
+
+# statvfs: the numbers of the file system, a line each in the header output,
+# the same as stat -f gives for the directory (the server is this machine).
+t -k --key "$work/userkey" -Q "statvfs $work/srv" -D "$work/hdr" -o /dev/null "$q"
+rc=$?
+ok=
+[ $rc -eq 0 ] \
+  && [ "$(sed -n 's/^f_frsize: //p' "$work/hdr")" = "$(stat -f -c %S "$work/srv")" ] \
+  && [ "$(sed -n 's/^f_blocks: //p' "$work/hdr")" = "$(stat -f -c %b "$work/srv")" ] \
+  && [ "$(sed -n 's/^f_files: //p' "$work/hdr")" = "$(stat -f -c %c "$work/srv")" ] \
+  && [ "$(sed -n 's/^f_namemax: //p' "$work/hdr")" = "$(stat -f -c %l "$work/srv")" ] \
+  && [ "$(grep -c '^f_[a-z]*: [0-9]*$' "$work/hdr")" = 11 ] && ok=ok
+check "$ok" "statvfs goes to the header output (exit $rc)"
+[ -n "$ok" ] || cat "$work/hdr" >&2
+t -k --key "$work/userkey" -Q "statvfs $work/srv/nonexistent" -o /dev/null "$q" \
+  2> "$work/err"
+rc=$?
+check "$([ $rc -eq 21 ] && grep -q 'statvfs command failed' "$work/err" && echo ok)" \
+  "statvfs of a path that is not there gives 21 (exit $rc)"
+
+# --create-file-mode and --create-dir-mode: what an upload and a made
+# directory get.  The server's umask is 022 or less, so 600 and 750 stay.
+printf 'm\n' > "$work/mode.txt"
+rm -rf "$work/srv/modes"
+mkdir "$work/srv/modes"
+t -k --key "$work/userkey" -T "$work/mode.txt" "sftp://$user@$base$work/srv/modes/default"
+rc=$?
+check "$([ $rc -eq 0 ] && [ "$(stat -c %a "$work/srv/modes/default")" = 644 ] && echo ok)" \
+  "an upload is made with mode 644 (exit $rc)"
+t -k --key "$work/userkey" --create-file-mode 600 -T "$work/mode.txt" \
+  "sftp://$user@$base$work/srv/modes/private"
+rc=$?
+check "$([ $rc -eq 0 ] && [ "$(stat -c %a "$work/srv/modes/private")" = 600 ] && echo ok)" \
+  "--create-file-mode 600 (exit $rc)"
+t -k --key "$work/userkey" --create-file-mode 640 --create-dir-mode 750 \
+  --ftp-create-dirs -T "$work/mode.txt" "scp://$user@$base$work/srv/modes/d1/d2/f"
+rc=$?
+ok=
+[ $rc -eq 0 ] && [ "$(stat -c %a "$work/srv/modes/d1")" = 750 ] \
+  && [ "$(stat -c %a "$work/srv/modes/d1/d2")" = 750 ] \
+  && [ "$(stat -c %a "$work/srv/modes/d1/d2/f")" = 640 ] && ok=ok
+check "$ok" "the modes for made directories and files, over scp (exit $rc)"
+t -k --key "$work/userkey" --create-dir-mode 700 -Q "mkdir $work/srv/modes/qd" \
+  -o /dev/null "$q"
+rc=$?
+check "$([ $rc -eq 0 ] && [ "$(stat -c %a "$work/srv/modes/qd")" = 700 ] && echo ok)" \
+  "a mkdir command uses --create-dir-mode (exit $rc)"
+for bad in 9 12345 -1 "" 7x; do
+  t -k --key "$work/userkey" --create-file-mode "$bad" -T "$work/mode.txt" \
+    "sftp://$user@$base$work/srv/modes/never" 2> /dev/null
+  rc=$?
+  check "$([ $rc -eq 2 ] && [ ! -e "$work/srv/modes/never" ] && echo ok)" \
+    "--create-file-mode '$bad' is refused (exit $rc)"
+done
+rm -rf "$work/srv/modes"
 
 # --ftp-create-dirs
 printf 'deep\n' > "$work/deep.txt"

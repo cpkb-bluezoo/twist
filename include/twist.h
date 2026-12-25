@@ -280,7 +280,7 @@ enum twist_opt
      is a command line: chmod, chown, chgrp, atime,
      mtime, ln, symlink, mkdir, pwd, rename, rm, rmdir.  A "*" before it lets
      the server refuse it without ending the transfer.  A command that fails
-     ends the transfer with TWIST_ERR_QUOTE.  Used with an sftp URL only.  */
+     ends the transfer with TWIST_ERR_QUOTE.  Used with an sftp or scp URL, and ignored for any other.  */
   TWISTOPT_QUOTE = 52,
   TWISTOPT_POSTQUOTE = 53,
   /* An upload to a path whose directories are not there makes them (mode
@@ -455,7 +455,13 @@ enum twist_opt
      used (it falls back, or with TWIST_HTTP_VERSION_3ONLY the transfer fails
      with TWIST_ERR_UNSUPPORTED), and nor is a DoQ resolver or smbs.  A
      minimum above the maximum is TWIST_ERR_INVAL when the transfer begins.  */
-  TWISTOPT_TLS_MAX_VERSION = 87
+  TWISTOPT_TLS_MAX_VERSION = 87,
+  /* A long: the permissions, from 0 to 07777, of a file an sftp or scp upload
+     creates (default 0644), and of a directory that is made, by
+     TWISTOPT_CREATE_MISSING_DIRS or a mkdir quote command (default 0755).  The
+     server's umask may take bits away.  Anything else is TWIST_ERR_INVAL.  */
+  TWISTOPT_NEW_FILE_PERMS = 88,
+  TWISTOPT_NEW_DIRECTORY_PERMS = 89
 };
 
 /* Options of a runtime (twist_runtime_setopt).  */
