@@ -10,6 +10,9 @@ Version 0.1 - unreleased
     is shown as sent as the socket takes it, and no longer as all sent the
     moment it is handed over, as an upload from a file already was
 
+  * smb: -T to a URL that names a directory (smb://host/share/ or a path under
+    it) uploads to the file's name, as for sftp, ftp and http
+
   * http: -C continues a download over http and https, as for ftp: the request
     asks for the rest with a Range (in place of -r), and the answer has to be a
     206 that starts there.  A 200, or a 206 from another place, exits 33 with

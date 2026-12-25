@@ -173,4 +173,30 @@ rm -rf "$work/multi"; mkdir "$work/multi"
 check "$(is "$(cat "$work/multi/st")" 0)" "without it the next group runs, and its status is the last"
 check "$(is "$(cat "$work/multi/o3" 2>&1)" sea)" "and its file arrives"
 
+# -T to a URL that names a directory takes the name of the file, for smb too.
+# A complete smb URL with no user is status 67 before any connection is made
+# (nothing is listening on port 1 and nothing is tried); one that is not a
+# file is a malformed URL, status 3.  So 67 says the name was added, and 3 that
+# it was not.  A share is not a directory: with no slash after it, or no share
+# at all, there is nothing to add the name to.
+smb_up ()
+{
+  "$TWIST" -s -S -T "$1" "$2" </dev/null >/dev/null 2>&1
+  echo $?
+}
+check "$(is "$(smb_up "$src/a.txt" smb://127.0.0.1:1/share/dir/)" 67)" \
+  "-T to an smb directory takes the file's name"
+check "$(is "$(smb_up "$src/a.txt" smb://127.0.0.1:1/share/)" 67)" \
+  "-T to the top of an smb share takes it too"
+check "$(is "$(smb_up "$src/a.txt" smb://127.0.0.1:1/share)" 3)" \
+  "a share with no slash is not a directory (3)"
+check "$(is "$(smb_up "$src/a.txt" smb://127.0.0.1:1)" 3)" \
+  "no share is not a directory (3), and the file is not made the share"
+check "$(is "$(smb_up "$src/a.txt" smb://127.0.0.1:1/)" 3)" \
+  "an empty share is malformed (3)"
+check "$(is "$(smb_up - smb://127.0.0.1:1/share/dir/)" 3)" \
+  "-T - has no name to add (3)"
+check "$(is "$(smb_up "$src/a.txt" smb://127.0.0.1:1/share/dir/x.txt)" 67)" \
+  "a URL that names the file is as it was"
+
 [ $fail = 0 ]

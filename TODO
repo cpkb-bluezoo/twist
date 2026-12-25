@@ -7,9 +7,9 @@ SCP/SFTP (src/ssh, over foxtrot)
     gf_sftp_client_pending is the bytes queued, so twist counts its own (sftp.c
     sent () and inflight).
   - -T with a URL that names a directory adds the file's name for sftp, scp,
-    ftp and http, but not for smb or tftp.  -C works for sftp, scp, ftp, smb
-    and, for a download, http; an upload over http with -C (a Content-Range
-    on the request) is refused.
+    ftp, http and smb, not tftp (which has no directories).  -C works for sftp,
+    scp, ftp, smb and, for a download, http; an upload over http with -C (a
+    Content-Range on the request) is refused.
   - Keyboard-interactive questions that need a person, such as a one-time
     code: twist answers only a single hidden question with the password.  A
     prompt on the terminal would need a way for the application to be asked.

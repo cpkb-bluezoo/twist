@@ -1549,7 +1549,9 @@ write_body (char *ptr, size_t size, size_t nmemb, void *userdata)
 /* URL with the name of FILE added, if URL names a directory (it ends in a
    slash, or has no path) and no more than that: sftp://host/dir/ becomes
    sftp://host/dir/FILE.  The name is percent-encoded.  NULL if URL needs
-   nothing, or FILE has no name.  */
+   nothing, or FILE has no name.  For smb the first segment is the share, which
+   is not a directory to put a file in: smb://host and smb://host/ are left as
+   they are, and smb://host/share/ is the top of the share.  */
 static char *
 with_file_name (const char *url, const char *file)
 {
@@ -1563,6 +1565,9 @@ with_file_name (const char *url, const char *file)
     return NULL;
   slash = strchr (host + 3, '/');
   if (slash != NULL && slash[strlen (slash) - 1] != '/')
+    return NULL;
+  if ((strncasecmp (url, "smb:", 4) == 0 || strncasecmp (url, "smbs:", 5) == 0)
+      && (slash == NULL || slash[1] == 0))
     return NULL;
   base = strrchr (file, '/');
   base = base != NULL ? base + 1 : file;
@@ -2315,7 +2320,8 @@ job_prepare (struct cli_run *run, struct cli_next *next, struct cli_job **out)
   job->hdrs.include = op->include;
   /* An upload to a directory goes to the file with the name it has here.  */
   if (upload != NULL && (is_ssh_url (job->use_url) || is_ftp_url (job->use_url)
-                         || is_http_url (job->use_url)))
+                         || is_http_url (job->use_url)
+                         || is_smb_url (job->use_url)))
     {
       job->named_url = with_file_name (job->use_url, upload);
       if (job->named_url != NULL)
