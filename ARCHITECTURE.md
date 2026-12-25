@@ -225,9 +225,14 @@ The loop drains the command queue at the top of every iteration.
 - HTTP/1 frames the chunks (chunked encoding, or a known length that is never
   sent past) and pushes them into the connection, which pauses the producer at
   `TWIST_OUT_HIGH` and resumes it from the write path. The meter follows the
-  body bytes the connection has written.
+  body bytes the connection has written. A body in memory of 64 KiB or more
+  is streamed the same way (`twist_connection_stream`), and counted by the same
+  written-body count; a smaller one is counted when it is handed over, since it
+  goes at once.
 - The HTTP/2, HTTP/3 and WebSocket pumps hold one chunk, ask for the next when
-  the stream can send, and pause the producer between.
+  the stream can send, and pause the producer between.  A chunk is counted when
+  it is made, which the pump does only while the connection holds under
+  `TWIST_OUT_HIGH`, so the meter is ahead of the socket by a chunk and that.
 - A restart goes to the producer; one that cannot restart fails the transfer
   with `TWIST_ERR_REWIND`.
 - FTP, SMTP and IMAP send the upload through a **relay** (`twist_relay_start`):

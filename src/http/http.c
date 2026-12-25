@@ -2048,6 +2048,7 @@ pump_start (struct twist_http *h, const uint8_t *mem, size_t mem_len,
 
 struct body_src
 {
+  struct twist_http *h;		/* Its meter follows the connection.  */
   const uint8_t *p;
   size_t len, off;
   uint8_t *owned;		/* What P is in, if it is ours to free.  */
@@ -2059,6 +2060,9 @@ body_read (void *user, uint8_t *buf, size_t cap)
   struct body_src *b = user;
   size_t n = b->len - b->off;
 
+  /* The connection asks for more when it has written what it had: that is
+     when the meter learns what the socket has taken.  */
+  up_sync (b->h);
   if (n > cap)
     n = cap;
   memcpy (buf, b->p + b->off, n);
@@ -2090,8 +2094,13 @@ send_streamed (struct twist_http *h, const uint8_t *head, size_t head_len,
   b = calloc (1, sizeof *b);
   if (b == NULL)
     return TWIST_ERR_NOMEM;
+  b->h = h;
   b->p = body;
   b->len = body_len;
+  /* The body is counted as the socket takes it, not as it is handed over.  */
+  h->up_base = twist_connection_body_written (h->conn);
+  h->up_reported = 0;
+  h->up_tracked = 1;
   /* The stream has it, and frees it when it is over, which may be before
      the call returns.  */
   b->owned = *owned;
@@ -2124,6 +2133,11 @@ send_request_target (struct twist_http *h, const char *target)
   int pump = 0;			/* And is sent by the pump (HTTP/2).  */
   int rc;
   int http10;
+
+  /* What an earlier request of this transfer wrote is counted, and this one
+     is counted afresh.  */
+  up_sync (h);
+  h->up_tracked = 0;
 
   if (h->sent || h->conn == NULL)
     return TWIST_OK;
@@ -2298,11 +2312,16 @@ send_request_target (struct twist_http *h, const char *target)
   if (rc == TWIST_OK)
     {
       h->sent = 1;
-      /* The body is counted as sent when it is handed to the connection.  */
+      /* A body that is small is counted as sent when it is handed to the
+         connection, which is when it goes.  A large one (send_streamed) is
+         counted as the socket takes it.  The pump of HTTP/2 and HTTP/3 counts
+         a chunk when it makes it, which it does only while the connection
+         holds little.  */
       if (body_len > 0 && !pump)
         {
           twist_progress_ul_size (h->transfer, (long long) body_len);
-          twist_progress_uploaded (h->transfer, body_len);
+          if (!h->up_tracked)
+            twist_progress_uploaded (h->transfer, body_len);
         }
       if (h->sess == NULL && h->transfer != NULL
           && h->transfer->runtime != NULL

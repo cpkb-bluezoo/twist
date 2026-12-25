@@ -6,6 +6,10 @@ Please send Twist bug reports to <dog@gnu.org>
 
 Version 0.1 - unreleased
 
+  * progress: an HTTP/1 POST or PUT whose body is in memory (64 KiB or more)
+    is shown as sent as the socket takes it, and no longer as all sent the
+    moment it is handed over, as an upload from a file already was
+
   * smb: the session of a transfer that ended well is kept, logged in with its
     share connected, and the next URL for the same server, user, password and
     share is fetched on it (--forbid-reuse and --fresh-connect as for ssh).

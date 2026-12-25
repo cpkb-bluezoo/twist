@@ -44,10 +44,12 @@ https proxies (src/engine/tunnel.c, masque.c)
 
 Progress meter (see HACKING)
 
-  - An upload is counted when the body is handed to the connection (HTTP,
-    SMTP, MQTT, TFTP), not when the socket has taken it; sftp counts when the
-    server has acknowledged a write.  A large POST on a slow link is at 100%
-    sooner than it should be.
+  - An upload is counted as the socket takes it (HTTP/1, FTP, SMTP, IMAP), or
+    when the server has acknowledged it (sftp, smb, tftp).  Still counted when
+    handed over: an HTTP/1 body of under 64 KiB, an MQTT payload (up to 16
+    KiB) and what is typed into a telnet session.  HTTP/2 and HTTP/3 count a
+    chunk when it is made, so they are ahead of the socket by a chunk and the
+    16 KiB the connection holds.
   - No size is known for POP3, LDAP, DICT, Gopher, WebSocket, MQTT or a
     directory listing.  For FTP the size is the number the reply to RETR may
     carry; asking the server (SIZE) would give it more often.

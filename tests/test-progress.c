@@ -23,7 +23,9 @@
 #include "check.h"
 #include "twist-int.h"
 
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -686,6 +688,106 @@ test_tick (void)
   rig_close (&r);
 }
 
+/* A POST whose body is in memory, over HTTP/1: the body is sent as the socket
+   takes it, so the meter shows what was taken, and not the whole body the
+   moment it is handed over.  A real runtime, and a server that is a socket
+   this test holds: it reads nothing at first, then all of it.  */
+static void
+test_post_follows_socket (void)
+{
+  enum { TOTAL = 32 * 1024 * 1024 };
+  static const char reply[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+  struct sockaddr_in sin;
+  socklen_t len = sizeof sin;
+  int lfd = socket (AF_INET, SOCK_STREAM, 0), fd = -1, one = 1, i, rcv = 4096;
+  struct twist_runtime *runtime = twist_runtime_new ();
+  struct twist_transfer *transfer = twist_transfer_new ();
+  struct check_job job = { 0, TWIST_ERR_CONNECT, 0 };
+  char *body = malloc (TOTAL + 1), url[100], buf[65536];
+  size_t got = 0, idle_rounds = 0;
+  long long stalled = -1, mid = -1;
+
+  if (lfd < 0 || runtime == NULL || transfer == NULL || body == NULL)
+    return;
+  memset (body, 'p', TOTAL);
+  body[TOTAL] = 0;
+  setsockopt (lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  /* A small receive window, so the kernel holds little for a reader that is
+     not there.  */
+  setsockopt (lfd, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof rcv);
+  memset (&sin, 0, sizeof sin);
+  sin.sin_family = AF_INET;
+  sin.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+  if (bind (lfd, (struct sockaddr *) &sin, sizeof sin) != 0
+      || listen (lfd, 4) != 0
+      || getsockname (lfd, (struct sockaddr *) &sin, &len) != 0)
+    return;
+  fcntl (lfd, F_SETFL, O_NONBLOCK);
+  snprintf (url, sizeof url, "http://127.0.0.1:%d/up", ntohs (sin.sin_port));
+  twist_transfer_setopt (transfer, TWISTOPT_URL, url);
+  twist_transfer_setopt (transfer, TWISTOPT_POSTFIELDS, body);
+  twist_transfer_setopt (transfer, TWISTOPT_POSTFIELDSIZE, (long) TOTAL);
+  check (twist_runtime_start (runtime, transfer, check_job_done, &job)
+         == TWIST_OK, "the POST starts");
+
+  /* The server accepts and reads nothing.  */
+  for (i = 0; i < 40; i++)
+    {
+      twist_runtime_run_once (runtime, 10);
+      if (fd < 0)
+        {
+          fd = accept (lfd, NULL, NULL);
+          if (fd >= 0)
+            fcntl (fd, F_SETFL, O_NONBLOCK);
+        }
+    }
+  stalled = transfer->progress.uploaded;
+  check (fd >= 0 && !job.done, "the server has the connection and no answer");
+  check (stalled > 0 && stalled < TOTAL / 2,
+         "a body the socket has not taken is not shown as sent");
+
+  /* It reads about half: what it read was taken, so the meter is at least
+     that, and short of all.  */
+  while (fd >= 0 && got < TOTAL / 2)
+    {
+      ssize_t n = read (fd, buf, sizeof buf);
+
+      if (n > 0)
+        got += (size_t) n;
+      twist_runtime_run_once (runtime, n > 0 ? 0 : 5);
+    }
+  twist_runtime_run_once (runtime, 20);
+  mid = transfer->progress.uploaded;
+  check (mid >= (long long) got - 65536 && mid < TOTAL,
+         "half read: the meter follows the socket and is short of all");
+
+  /* The rest, and the answer once it has all come.  */
+  while (fd >= 0 && !job.done && idle_rounds < 400)
+    {
+      ssize_t n = read (fd, buf, sizeof buf);
+
+      if (n > 0)
+        {
+          got += (size_t) n;
+          idle_rounds = 0;
+        }
+      else
+        idle_rounds++;
+      if (got >= (size_t) TOTAL && idle_rounds == 20)
+        (void) !write (fd, reply, sizeof reply - 1);
+      twist_runtime_run_once (runtime, n > 0 ? 0 : 5);
+    }
+  check (job.done && job.result == TWIST_OK, "the POST ends well");
+  check (transfer->progress.uploaded == TOTAL,
+         "and the meter shows all of it, only then");
+  if (fd >= 0)
+    close (fd);
+  close (lfd);
+  twist_transfer_free (transfer);
+  twist_runtime_free (runtime);
+  free (body);
+}
+
 int
 main (void)
 {
@@ -695,6 +797,7 @@ main (void)
   test_unknown_size ();
   test_upload ();
   test_upload_follows_socket ();
+  test_post_follows_socket ();
   test_percent ();
   test_huge_sizes ();
   test_current_speed ();
