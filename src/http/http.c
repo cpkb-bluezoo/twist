@@ -83,6 +83,10 @@ struct twist_http
      been judged (resume_verdict).  */
   long long cr_start;
   int resume_judged;
+  /* The end of the message came while a coded body was still waiting to be
+     decoded (the application's sink was full): it is taken when the decoding
+     is done.  */
+  int msg_deferred;
   int auth_tries;
   int suppress_body;
   /* A request body that the application gives through its read callback: it
@@ -516,6 +520,9 @@ http_park (struct twist_http *h)
 
 static void up_sync (struct twist_http *h);
 static int resume_complete (const struct twist_http *h);
+static int coding_sink (void *user, const uint8_t *data, size_t len);
+static int http_post (struct twist_http *h, void (*fn) (void *));
+static void http_deferred_done (void *user);
 
 static void
 http_complete (struct twist_http *h, int err)
@@ -1397,22 +1404,51 @@ http_resume_hook (struct twist_transfer *t)
 {
   struct twist_http *h = transfer_http (t);
 
-  if (h == NULL || h->conn == NULL)
+  if (h == NULL)
     return;
-  if (h->mode == HTTP_H3)
-    twist_quic_hold_recv (h->conn, h->qstream, 0);
-  else if (h->mode == HTTP_H2)
-    twist_h2_hold_stream (h->h2, h->stream, 0);
-  else if (!h->finished)
-    twist_endpoint_resume_read (twist_connection_endpoint (h->conn));
+  /* What a coded body had left to decode when the sink was full goes first: it
+     was stopped for the sink, and the peer is let go only when there is room
+     for what it sends next.  If the sink is full again it stays stopped.  */
+  if (h->coding != NULL && !h->finished && twist_coding_stalled (h->coding))
+    {
+      int rc = twist_coding_resume (h->coding, coding_sink, h);
+
+      if (rc != TWIST_OK && h->decode_err == 0)
+        h->decode_err = rc;
+      if (t->sink_paused)
+        return;
+    }
+  if (h->conn != NULL)
+    {
+      if (h->mode == HTTP_H3)
+        twist_quic_hold_recv (h->conn, h->qstream, 0);
+      else if (h->mode == HTTP_H2)
+        twist_h2_hold_stream (h->h2, h->stream, 0);
+      else if (!h->finished)
+        twist_endpoint_resume_read (twist_connection_endpoint (h->conn));
+    }
+  /* The message ended while it was waiting: it is over now.  Not from here:
+     this is the writer's thread of control, and the end of a message is the
+     loop's.  */
+  if (h->msg_deferred && !h->finished
+      && !(h->coding != NULL && twist_coding_stalled (h->coding)))
+    {
+      h->msg_deferred = 0;
+      if (http_post (h, http_deferred_done) != TWIST_OK)
+        http_complete (h, TWIST_ERR_NOMEM);
+    }
 }
 
-/* Decoded data, in pieces, from the coding; see twist_coding_sink.  */
+/* Decoded data, in pieces, from the coding; see twist_coding_sink.  A sink
+   that is full says so, and the decoder stops with the rest of its input kept;
+   it is not made to decode into memory what it cannot give away.  */
 static int
 coding_sink (void *user, const uint8_t *data, size_t len)
 {
-  deliver_body (user, data, len);
-  return 0;
+  struct twist_http *h = user;
+
+  deliver_body (h, data, len);
+  return !h->finished && h->transfer->sink_paused ? TWIST_CODING_PAUSE : 0;
 }
 
 static void
@@ -2748,6 +2784,17 @@ http_restart (void *user)
 }
 
 static void
+http_deferred_done (void *user)
+{
+  struct twist_http *h = user;
+
+  if (http_posted_done (h))
+    return;
+  if (!h->finished)
+    http_message_done (h);
+}
+
+static void
 http_message_done (void *user)
 {
   struct twist_http *h = user;
@@ -2755,6 +2802,14 @@ http_message_done (void *user)
   int use_get = 0;
   int redirect = 0;
   const char *host = transfer->url != NULL ? transfer->url->host : NULL;
+
+  /* A coded body that has not all been decoded (the sink was full) is not
+     over: the end of the message waits for it (http_resume_hook).  */
+  if (h->coding != NULL && twist_coding_stalled (h->coding))
+    {
+      h->msg_deferred = 1;
+      return;
+    }
 
   if (h->swallow)
     {
@@ -3043,6 +3098,7 @@ proxy_fallback (void *user)
   h->preface_sent = 0;
   h->status = 0;
   h->swallow = 0;
+  h->msg_deferred = 0;
   if (c != NULL)
     twist_connection_free (c);
   http_slot_release (h);

@@ -1928,11 +1928,22 @@ int twist_coding_open (struct twist_coding **out, const char *name);
 /* Decoded data goes to a sink in pieces of at most TWIST_CODING_PIECE bytes,
    as it is produced, and is not accumulated: what a small input expands to is
    the peer's choice, and memory must not follow it.  The sink returns 0 to go
-   on; anything else stops the decoding with TWIST_ERR_ABORTED.  */
+   on, TWIST_CODING_PAUSE to say that it has taken the piece and is full, and
+   anything else to stop the decoding with TWIST_ERR_ABORTED.
+
+   A pause stops the decoder where it is, and the input that it has not looked
+   at is kept (it is no more than the caller fed): twist_coding_feed goes on
+   returning TWIST_OK and keeps what it is given, decoding nothing, until
+   twist_coding_resume says to go on.  twist_coding_stalled says whether input
+   is waiting, so that the end of the body is not taken before it is decoded.  */
 #define TWIST_CODING_PIECE 16384
+#define TWIST_CODING_PAUSE (-2)
 typedef int (*twist_coding_sink) (void *user, const uint8_t *data, size_t len);
 int twist_coding_feed (struct twist_coding *c, const uint8_t *data, size_t len,
                        twist_coding_sink sink, void *user);
+int twist_coding_resume (struct twist_coding *c, twist_coding_sink sink,
+                         void *user);
+int twist_coding_stalled (const struct twist_coding *c);
 int twist_coding_finish (struct twist_coding *c, twist_coding_sink sink,
                          void *user);
 void twist_coding_free (struct twist_coding *c);

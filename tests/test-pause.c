@@ -134,6 +134,37 @@ serve_gopher (struct peer *p, int c)
     body (c, BODY);
 }
 
+/* HTTP with a coded body: a few bytes that are far more than a transfer will
+   hold once they are decoded, so that what is held is not what the peer sent
+   but what the decoder makes of it.  The callback that is full has to stop the
+   decoding, and not take the rest into memory.  */
+static const uint8_t *coded;
+static size_t coded_n;
+static const char *coded_name;
+/* 64 MiB of zeros in 51 bytes.  */
+static const uint8_t br_zeros[] = {
+  0xcf, 0xff, 0xff, 0x7f, 0x00, 0x24, 0x00, 0xe2, 0xb1, 0x40, 0x72, 0xef, 0xff,
+  0xf9, 0xff, 0xff, 0x0f, 0x80, 0x04, 0x40, 0x1c, 0x16, 0x80, 0xee, 0xfd, 0x3f,
+  0xff, 0xff, 0xff, 0x01, 0x90, 0x00, 0x88, 0xc3, 0x02, 0xd0, 0xbd, 0xff, 0xcf,
+  0xff, 0xff, 0x7f, 0x00, 0x12, 0x00, 0x71, 0x58, 0x00, 0xba, 0xf7, 0xff
+};
+
+static void
+serve_coded (struct peer *p, int c)
+{
+  char in[1024];
+  char head[200];
+
+  (void) p;
+  while (line (c, in, sizeof in) && in[0] != 0)
+    ;
+  snprintf (head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Encoding: %s\r\n"
+            "Content-Length: %zu\r\nConnection: close\r\n\r\n", coded_name,
+            coded_n);
+  say (c, head);
+  put (c, coded, coded_n);
+}
+
 static void
 serve_dict (struct peer *p, int c)
 {
@@ -493,6 +524,8 @@ download (const char *name, const char *before, const char *after,
   twist_transfer_setopt (transfer, TWISTOPT_WRITEFUNCTION, take);
   twist_transfer_setopt (transfer, TWISTOPT_WRITEDATA, &t);
   twist_transfer_setopt (transfer, TWISTOPT_TIMEOUT_MS, 60000L);
+  if (coded != NULL)
+    twist_transfer_setopt (transfer, TWISTOPT_ACCEPT_ENCODING, "");
   check (twist_runtime_start (runtime, transfer, check_job_done, &job)
          == TWIST_OK, name);
   if (pause)
@@ -567,6 +600,34 @@ main (void)
   test_protocol ("telnet", "", "", serve_telnet);
   /* No server function: a datagram peer.  */
   test_protocol ("tftp", "", "/file", NULL);
+  {
+    /* 64 MiB of zeros, gzipped (about 64 KB) and as br (51 bytes).  */
+    size_t raw = 64u * 1024u * 1024u;
+    uint8_t *zeros = calloc (1, raw);
+    uint8_t *gz = NULL;
+    size_t gz_n = 0;
+
+    if (zeros != NULL
+        && twist_coding_encode ("gzip", zeros, raw, &gz, &gz_n) == TWIST_OK)
+      {
+        coded = gz;
+        coded_n = gz_n;
+        coded_name = "gzip";
+        test_protocol ("http", "", "/gz", serve_coded);
+      }
+    else
+      check (0, "gzip of 64 MiB of zeros");
+    if (twist_coding_known ("br"))
+      {
+        coded = br_zeros;
+        coded_n = sizeof br_zeros;
+        coded_name = "br";
+        test_protocol ("http", "", "/br", serve_coded);
+      }
+    coded = NULL;
+    free (gz);
+    free (zeros);
+  }
   twist_global_cleanup ();
   return tests_finish ();
 }

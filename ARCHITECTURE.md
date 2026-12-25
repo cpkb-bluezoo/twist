@@ -277,6 +277,14 @@ The loop drains the command queue at the top of every iteration.
   body and cannot stop its peer is a bug, since what is held is bounded. The end of a transfer that succeeded
   waits for the held body, so the program never hears of the end before it has
   the body.
+- **A coded body is held coded.** What a few bytes decode to is the peer's
+  choice (64 MiB from 51 bytes of br), so what was on its way is not a bound on
+  what the decoder makes of it. The HTTP handler's sink says it is full
+  (`TWIST_CODING_PAUSE`) when the application's is, and the decoder stops where
+  it is and keeps the input it has not looked at (`twist_coding_resume` goes on,
+  `twist_coding_stalled` says there is some). The input that comes meanwhile is
+  kept behind it, undecoded, and the end of the message waits for all of it to
+  be decoded. Memory follows what the network delivered, not what it expands to.
 - **Read pause.** A read callback returns `TWIST_READFUNC_PAUSE` for "not yet";
   the body does not end, and the callback is asked again after the resume.
 - **Pushed upload.** `TWISTOPT_UPLOAD_PUSH` makes the upload a producer the

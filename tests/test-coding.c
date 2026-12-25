@@ -51,6 +51,7 @@ struct got
   int keep;
   int stop_after;
   int calls;
+  int pause;			/* Say, at each piece, that the sink is full.  */
 };
 
 static int
@@ -77,6 +78,8 @@ collect (void *user, const uint8_t *data, size_t len)
       memcpy (g->data + g->n, data, len);
       g->n += len;
     }
+  if (g->pause)
+    return TWIST_CODING_PAUSE;
   return g->stop_after > 0 && g->calls >= g->stop_after;
 }
 
@@ -409,6 +412,103 @@ test_brotli (void)
   }
 }
 
+/* A sink that is full stops the decoder where it is, and the input it had not
+   looked at is kept; more input that comes waits behind it, undecoded; and
+   resume goes on, a piece at a time while the sink is full each time.  What
+   comes out is all of it, in order, and the decoder never holds more than it
+   was given however much it expands to.  */
+static void
+pause_one (const char *name)
+{
+  const size_t raw = 2u * 1024u * 1024u;
+  uint8_t *zeros = calloc (1, raw);
+  uint8_t *enc = NULL;
+  size_t en = 0, half, before, steps = 0;
+  struct twist_coding *c = NULL;
+  struct got g;
+  char what[96];
+
+  memset (&g, 0, sizeof g);
+  check (zeros != NULL
+         && twist_coding_encode (name, zeros, raw, &enc, &en) == TWIST_OK
+         && en > 1, "encode zeros");
+  if (zeros == NULL || enc == NULL || en < 2)
+    {
+      free (zeros);
+      free (enc);
+      return;
+    }
+  /* All but the last byte first, so that more comes while it is stalled.  A br
+     stream of zeros is a few bytes and says nothing until it has all of them:
+     for it, all of it is first, and the second feed is empty.  */
+  half = strcmp (name, "br") == 0 ? en : en - 1;
+  g.pause = 1;
+  check (twist_coding_open (&c, name) == TWIST_OK, "open");
+  snprintf (what, sizeof what, "%s: a full sink stops the feed after a piece", name);
+  check (twist_coding_feed (c, enc, half, collect, &g) == TWIST_OK
+         && g.calls == 1 && g.total > 0 && g.total <= TWIST_CODING_PIECE
+         && twist_coding_stalled (c), what);
+  before = g.calls;
+  snprintf (what, sizeof what, "%s: input that comes then is kept, not decoded", name);
+  check (twist_coding_feed (c, enc + half, en - half, collect, &g) == TWIST_OK
+         && (size_t) g.calls == before && twist_coding_stalled (c), what);
+  snprintf (what, sizeof what, "%s: an unfinished body is not finished", name);
+  check (twist_coding_finish (c, collect, &g) == TWIST_ERR_ENCODING, what);
+  while (twist_coding_stalled (c) && steps < 10 * raw / TWIST_CODING_PIECE)
+    {
+      size_t t = g.total;
+
+      check (twist_coding_resume (c, collect, &g) == TWIST_OK, "resume");
+      check (g.total - t <= TWIST_CODING_PIECE, "a piece to a resume");
+      steps++;
+    }
+  snprintf (what, sizeof what, "%s: all of it comes, %zu pieces", name, steps);
+  check (!twist_coding_stalled (c) && g.total == raw, what);
+  check (g.biggest <= TWIST_CODING_PIECE, "no piece is more than the limit");
+  snprintf (what, sizeof what, "%s: and it ends", name);
+  check (twist_coding_finish (c, collect, &g) == TWIST_OK, what);
+  twist_coding_free (c);
+
+  /* A sink that is full only for a while.  */
+  memset (&g, 0, sizeof g);
+  g.keep = 1;
+  check (twist_coding_open (&c, name) == TWIST_OK, "open again");
+  g.pause = 1;
+  check (twist_coding_feed (c, enc, en, collect, &g) == TWIST_OK
+         && twist_coding_stalled (c), "full at the first piece");
+  g.pause = 0;
+  check (twist_coding_resume (c, collect, &g) == TWIST_OK
+         && !twist_coding_stalled (c) && g.n == raw
+         && memcmp (g.data, zeros, raw) == 0,
+         "the rest in one resume, the same bytes");
+  check (twist_coding_resume (c, collect, &g) == TWIST_OK, "a resume of nothing");
+  twist_coding_free (c);
+  free (g.data);
+
+  /* A sink that stops it, after being full, is an abort.  */
+  memset (&g, 0, sizeof g);
+  check (twist_coding_open (&c, name) == TWIST_OK, "open a third time");
+  g.pause = 1;
+  check (twist_coding_feed (c, enc, en, collect, &g) == TWIST_OK
+         && twist_coding_stalled (c), "full again");
+  g.pause = 0;
+  g.stop_after = g.calls + 1;
+  check (twist_coding_resume (c, collect, &g) == TWIST_ERR_ABORTED,
+         "stopped, after being full, is an abort");
+  twist_coding_free (c);
+  free (enc);
+  free (zeros);
+}
+
+static void
+test_pause (void)
+{
+  pause_one ("gzip");
+  pause_one ("deflate");
+  if (twist_coding_known ("br"))
+    pause_one ("br");
+}
+
 int
 main (void)
 {
@@ -419,5 +519,6 @@ main (void)
   test_truncated ();
   test_coding_bomb ();
   test_brotli ();
+  test_pause ();
   return failed ? 1 : 0;
 }

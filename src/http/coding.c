@@ -54,6 +54,11 @@ struct twist_coding
   int raw;
   int started;
   int ended;
+  /* The sink was full (TWIST_CODING_PAUSE): the decoder stopped, and what it
+     had not looked at is in PEND, with what has come since.  */
+  int stalled;
+  uint8_t *pend;
+  size_t pend_len;
 #ifdef HAVE_BROTLI
   BrotliDecoderState *br;
 #endif
@@ -139,13 +144,38 @@ twist_coding_open (struct twist_coding **out, const char *name)
   return TWIST_OK;
 }
 
-/* Hand one piece of decoded output to the sink.  */
+/* Hand one piece of decoded output to the sink.  Returns TWIST_OK,
+   TWIST_CODING_PAUSE if the sink asked to stop (only where the caller can
+   stop, WHEN_FULL), or an error.  */
 static int
-emit (twist_coding_sink sink, void *user, const uint8_t *buf, size_t n)
+emit (twist_coding_sink sink, void *user, const uint8_t *buf, size_t n,
+      int can_pause)
 {
+  int rc;
+
   if (n == 0)
     return TWIST_OK;
-  return sink (user, buf, n) != 0 ? TWIST_ERR_ABORTED : TWIST_OK;
+  rc = sink (user, buf, n);
+  if (rc == 0 || (rc == TWIST_CODING_PAUSE && !can_pause))
+    return TWIST_OK;
+  return rc == TWIST_CODING_PAUSE ? TWIST_CODING_PAUSE : TWIST_ERR_ABORTED;
+}
+
+/* Keep N bytes of input that the decoder has not looked at.  */
+static int
+keep (struct twist_coding *c, const uint8_t *in, size_t n)
+{
+  uint8_t *grown;
+
+  if (n == 0)
+    return TWIST_OK;
+  grown = realloc (c->pend, c->pend_len + n);
+  if (grown == NULL)
+    return TWIST_ERR_NOMEM;
+  c->pend = grown;
+  memcpy (c->pend + c->pend_len, in, n);
+  c->pend_len += n;
+  return TWIST_OK;
 }
 
 /* Inflate IN, N bytes, handing the output on in pieces of no more than
@@ -187,8 +217,8 @@ inflate_chunk (struct twist_coding *c, const uint8_t *in, size_t n,
           c->strm.avail_in = (uInt) n;
           continue;
         }
-      rc = emit (sink, user, buf, produced);
-      if (rc != TWIST_OK)
+      rc = emit (sink, user, buf, produced, 1);
+      if (rc != TWIST_OK && rc != TWIST_CODING_PAUSE)
         return rc;
       delivered += produced;
       if (z == Z_STREAM_END)
@@ -201,6 +231,13 @@ inflate_chunk (struct twist_coding *c, const uint8_t *in, size_t n,
           /* Output that filled the piece exactly may leave more behind.  */
           if (c->strm.avail_in == 0 && c->strm.avail_out != 0)
             break;
+          if (rc == TWIST_CODING_PAUSE)
+            {
+              /* The sink is full: stop here, and keep what was not read.  */
+              c->started = 1;
+              c->stalled = 1;
+              return keep (c, c->strm.next_in, c->strm.avail_in);
+            }
           continue;
         }
       if (z == Z_BUF_ERROR && c->strm.avail_in == 0)
@@ -252,8 +289,8 @@ brotli_chunk (struct twist_coding *c, const uint8_t *in, size_t n,
 
       r = BrotliDecoderDecompressStream (c->br, &avail_in, &next_in,
                                          &avail_out, &next_out, NULL);
-      rc = emit (sink, user, buf, sizeof buf - avail_out);
-      if (rc != TWIST_OK)
+      rc = emit (sink, user, buf, sizeof buf - avail_out, 1);
+      if (rc != TWIST_OK && rc != TWIST_CODING_PAUSE)
         return rc;
       switch (r)
         {
@@ -264,6 +301,13 @@ brotli_chunk (struct twist_coding *c, const uint8_t *in, size_t n,
           c->started = 1;
           return TWIST_OK;
         case BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT:
+          if (rc == TWIST_CODING_PAUSE)
+            {
+              /* The sink is full: stop here, and keep what was not read.  */
+              c->started = 1;
+              c->stalled = 1;
+              return keep (c, next_in, avail_in);
+            }
           break;
         default:
           return brotli_error (c->br);
@@ -271,6 +315,17 @@ brotli_chunk (struct twist_coding *c, const uint8_t *in, size_t n,
     }
 }
 #endif
+
+static int
+decode (struct twist_coding *c, const uint8_t *data, size_t len,
+        twist_coding_sink sink, void *user)
+{
+#ifdef HAVE_BROTLI
+  if (c->kind == KIND_BROTLI)
+    return brotli_chunk (c, data, len, sink, user);
+#endif
+  return inflate_chunk (c, data, len, sink, user);
+}
 
 int
 twist_coding_feed (struct twist_coding *c, const uint8_t *data, size_t len,
@@ -286,11 +341,41 @@ twist_coding_feed (struct twist_coding *c, const uint8_t *data, size_t len,
     return TWIST_ERR_ENCODING;
   if (len == 0)
     return TWIST_OK;
-#ifdef HAVE_BROTLI
-  if (c->kind == KIND_BROTLI)
-    return brotli_chunk (c, data, len, sink, user);
-#endif
-  return inflate_chunk (c, data, len, sink, user);
+  /* The sink is full: what comes waits behind what is already waiting.  */
+  if (c->stalled)
+    return keep (c, data, len);
+  return decode (c, data, len, sink, user);
+}
+
+int
+twist_coding_resume (struct twist_coding *c, twist_coding_sink sink,
+                     void *user)
+{
+  static const uint8_t none = 0;
+  uint8_t *in;
+  size_t n;
+  int rc;
+
+  if (c == NULL || sink == NULL)
+    return TWIST_ERR_INVAL;
+  if (!c->stalled)
+    return TWIST_OK;
+  /* The decoder may have more to give with no more input: it is run even
+     when nothing is waiting.  It may stall again, and keep what is left.  */
+  in = c->pend;
+  n = c->pend_len;
+  c->pend = NULL;
+  c->pend_len = 0;
+  c->stalled = 0;
+  rc = decode (c, in != NULL ? in : &none, n, sink, user);
+  free (in);
+  return rc;
+}
+
+int
+twist_coding_stalled (const struct twist_coding *c)
+{
+  return c != NULL && c->stalled;
 }
 
 int
@@ -306,6 +391,9 @@ twist_coding_finish (struct twist_coding *c, twist_coding_sink sink,
     return TWIST_ERR_ENCODING;
   if (c->ended)
     return TWIST_OK;
+  /* Input that was not decoded is a body that is not finished.  */
+  if (c->stalled)
+    return TWIST_ERR_ENCODING;
   /* Whatever the decoder had was delivered when it asked for more input, so
      what is not ended now is a stream cut short.  */
   if (c->kind == KIND_BROTLI)
@@ -322,7 +410,7 @@ twist_coding_finish (struct twist_coding *c, twist_coding_sink sink,
       c->strm.avail_out = sizeof buf;
       z = inflate (&c->strm, Z_FINISH);
       produced = sizeof buf - c->strm.avail_out;
-      rc = emit (sink, user, buf, produced);
+      rc = emit (sink, user, buf, produced, 0);
       if (rc != TWIST_OK)
         return rc;
       if (z == Z_STREAM_END)
@@ -350,6 +438,7 @@ twist_coding_free (struct twist_coding *c)
 #endif
   if (c->inited)
     inflateEnd (&c->strm);
+  free (c->pend);
   free (c);
 }
 

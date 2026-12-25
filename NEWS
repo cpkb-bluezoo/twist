@@ -6,6 +6,14 @@ Please send Twist bug reports to <dog@gnu.org>
 
 Version 0.1 - unreleased
 
+  * http: a coded body (gzip, deflate, br) that the application cannot take
+    as fast as it decodes no longer ends the transfer with a write error.
+    The decoder stops when the application's callback is full and keeps the
+    input it has not read, as the peer is stopped, and goes on when the
+    callback has room.  A body that is small coded and huge decoded (64 MiB
+    from 51 bytes of br) made more than the 4 MiB that is held, and that was
+    the end of it
+
   * progress: an HTTP/1 POST or PUT whose body is in memory (64 KiB or more)
     is shown as sent as the socket takes it, and no longer as all sent the
     moment it is handed over, as an upload from a file already was
