@@ -96,7 +96,14 @@ Found by bench/ (twist against curl), not looked into
 DNS (src/dns, RFC 8305)
 
   - HTTP/3 and QUIC under a proxy use one address (IPv4 if there is one) and
-    are not raced, and neither is HTTP/3 to an origin.  A TCP connection
+    are not raced, and neither is HTTP/3 to an origin.  Racing needs no change
+    in quickstep (each attempt is a connection of its own, with its own socket
+    and endpoint, as twist_quic_dial makes them), but not race.c, which hands a
+    socket to a connection: a QUIC race starts attempts, adopts the first whose
+    handshake is done and frees the rest.  What it would save is the wait for
+    the connect timeout (--connect-timeout limits the handshake) before the
+    fall back to TCP that an HTTP/3 found by discovery already has, and
+    --http3-only has none.  A TCP connection
     through a proxy is raced, as an origin's is, and so is the tunnel to an
     https proxy (the hub that tunnels share races its connection, and its key
     is the proxy's name, not an address).
@@ -150,6 +157,12 @@ Tests
     function and not a thread; a socketpair would be a kernel object still.
 
 Runtime
+
+  - -o /dev/full gives status 37 (TWIST_ERR_FILE) where the tool's write
+    callback failing should give 23, in integration/http-request.sh ("a body
+    that cannot be written is status 23"; it fails in the podman lab and in
+    the lab built from the commit before the quickstep 0.0.5 adaptation, so it
+    is not new, nor a quirk of one machine).  Not looked into.
 
   - Transfer file I/O (the file handler, and the pipeline of reactor/fileio.c)
     has a storage pool of its own, apart from the one that loads SSH keys and

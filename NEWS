@@ -6,6 +6,21 @@ Please send Twist bug reports to <dog@gnu.org>
 
 Version 0.1 - unreleased
 
+  * http: HTTP/3 through a CONNECT-UDP proxy (--proxy https://... with
+    --http3-only) failed with status 28 since the move to quickstep 0.0.5.
+    The loop woke only the QUIC connection that was dialled last for its
+    timers, which here is the one through the proxy, so the connection to the
+    proxy never sent the path MTU probe that quickstep 0.0.5 sends a second
+    after the handshake, and it carried datagrams of at most 1200 bytes, too
+    small for the first packet of the connection through it.  Every QUIC
+    connection is woken for its timers now (a connection that was freed was
+    still asked, and so was read)
+
+  * http: --connect-timeout limits the QUIC handshake of HTTP/3, as it does the
+    TCP connect: a server that never answers it is status 28 at the limit.  It
+    was waited for until quickstep's idle timeout of 30 seconds, whatever the
+    option said, and ended as status 52.  smbs over QUIC is the same
+
   * http, ftp, smtp, imap, pop3: the addresses of an https proxy that a tunnel
     is made through (https://, ftp, smtp and the others) are raced as an
     origin's are (RFC 8305), by the connection that the tunnels to the proxy

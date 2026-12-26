@@ -2148,8 +2148,12 @@ smbs_dial (struct twist_smb *x, const struct twist_dns_addr *addr)
     rc = TWIST_ERR_UNSUPPORTED;
   else
     {
+      struct twist_quic_opts opts;
+
+      memset (&opts, 0, sizeof opts);
+      opts.connect_timeout_ms = (uint64_t) t->connect_timeout_ms;
       rc = twist_quic_dial (t->loop, u->host, "smb", addr, u->port, t->cainfo,
-                            t->capath, NULL, NULL, t->verifypeer, NULL,
+                            t->capath, NULL, NULL, t->verifypeer, &opts,
                             &x->qconn);
       if (rc == TWIST_OK)
         {

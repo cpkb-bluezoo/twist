@@ -44,6 +44,14 @@ struct twist_slot
   struct twist_connection *conn;
 };
 
+struct aux_entry
+{
+  uint64_t (*deadline_ns) (void *, uint64_t now_ns);
+  void (*fire) (void *, uint64_t now_ns);
+  void *user;
+  unsigned round;		/* The last call of fire_aux that fired it.  */
+};
+
 struct twist_loop
 {
   void *ext;			/* Set by twist_loop_set_ext.  */
@@ -61,9 +69,10 @@ struct twist_loop
   size_t fd_of_cap;
   uint64_t (*now_ms_fn) (void *);
   void *now_user;
-  uint64_t (*aux_deadline_ns) (void *, uint64_t now_ns);
-  void (*aux_fire) (void *, uint64_t now_ns);
-  void *aux_user;
+  struct aux_entry *aux;	/* Connections that want the loop's time.  */
+  size_t naux;
+  size_t aux_cap;
+  unsigned aux_round;
   void (*watch_cb) (void *, int fd, int interest);
   void *watch_user;
   struct twist_runtime *runtime;
@@ -166,6 +175,7 @@ twist_loop_free (struct twist_loop *loop)
     close (loop->waker_r);
   if (loop->waker_w >= 0 && loop->waker_w != loop->waker_r)
     close (loop->waker_w);
+  free (loop->aux);
   free (loop->slots);
   free (loop->fd_of);
   while (loop->rbufs != NULL)
@@ -281,20 +291,48 @@ twist_loop_set_watch (struct twist_loop *loop,
     watch (user, loop->waker_r, TWIST_INTEREST_READ);
 }
 
-void
-twist_loop_set_aux_timeout (struct twist_loop *loop,
-                            uint64_t (*deadline_ns) (void *, uint64_t now_ns),
-                            void *user)
+int
+twist_loop_aux_add (struct twist_loop *loop,
+                    uint64_t (*deadline_ns) (void *, uint64_t now_ns),
+                    void (*fire) (void *, uint64_t now_ns), void *user)
 {
-  loop->aux_deadline_ns = deadline_ns;
-  loop->aux_user = user;
+  struct aux_entry *e;
+
+  if (loop == NULL || deadline_ns == NULL || fire == NULL)
+    return TWIST_ERR_INVAL;
+  if (loop->naux == loop->aux_cap)
+    {
+      size_t cap = loop->aux_cap == 0 ? 4 : loop->aux_cap * 2;
+      struct aux_entry *grown = realloc (loop->aux, cap * sizeof *grown);
+
+      if (grown == NULL)
+        return TWIST_ERR_NOMEM;
+      loop->aux = grown;
+      loop->aux_cap = cap;
+    }
+  e = &loop->aux[loop->naux++];
+  e->deadline_ns = deadline_ns;
+  e->fire = fire;
+  e->user = user;
+  e->round = 0;
+  return TWIST_OK;
 }
 
 void
-twist_loop_set_aux_fire (struct twist_loop *loop,
-                         void (*fire) (void *, uint64_t now_ns))
+twist_loop_aux_remove (struct twist_loop *loop, void *user)
 {
-  loop->aux_fire = fire;
+  size_t i;
+
+  if (loop == NULL)
+    return;
+  for (i = 0; i < loop->naux; i++)
+    if (loop->aux[i].user == user)
+      {
+        memmove (&loop->aux[i], &loop->aux[i + 1],
+                 (loop->naux - i - 1) * sizeof *loop->aux);
+        loop->naux--;
+        return;
+      }
 }
 
 struct twist_runtime *
@@ -497,17 +535,23 @@ twist_loop_next_timeout (struct twist_loop *loop, uint64_t now_ms)
   heap = twist_timer_heap_deadline (loop->timers);
   if (heap != 0)
     best = heap;
-  if (loop->aux_deadline_ns != NULL)
-    {
-      uint64_t ns = loop->aux_deadline_ns (loop->aux_user,
-                                           twist_clock_ns_of_ms (now_ms));
-      if (ns != 0)
-        {
-          uint64_t ms = twist_clock_ms_of_ns (ns);
-          if (ms < best)
-            best = ms;
-        }
-    }
+  {
+    size_t i;
+
+    for (i = 0; i < loop->naux; i++)
+      {
+        uint64_t ns = loop->aux[i].deadline_ns (loop->aux[i].user,
+                                                twist_clock_ns_of_ms (now_ms));
+
+        if (ns != 0)
+          {
+            uint64_t ms = twist_clock_ms_of_ns (ns);
+
+            if (ms < best)
+              best = ms;
+          }
+      }
+  }
   if (best == UINT64_MAX)
     return -1;
   if (best <= now_ms)
@@ -572,15 +616,33 @@ twist_loop_on_writable (struct twist_loop *loop, int fd)
 static void
 fire_aux (struct twist_loop *loop, uint64_t now_ms)
 {
-  uint64_t now_ns;
-  uint64_t due;
+  uint64_t now_ns = twist_clock_ns_of_ms (now_ms);
+  unsigned round = ++loop->aux_round;
+  size_t i;
 
-  if (loop->aux_fire == NULL || loop->aux_deadline_ns == NULL)
-    return;
-  now_ns = twist_clock_ns_of_ms (now_ms);
-  due = loop->aux_deadline_ns (loop->aux_user, now_ns);
-  if (due != 0 && due <= now_ns)
-    loop->aux_fire (loop->aux_user, now_ns);
+  /* A fire can take one away (a connection that ends, and the one it was
+     the carrier of), or add one, so the list is looked at again from the
+     start after each, and each is fired once in a call.  */
+  for (i = 0; i < loop->naux;)
+    {
+      struct aux_entry *e = &loop->aux[i];
+      uint64_t due;
+
+      if (e->round == round)
+        {
+          i++;
+          continue;
+        }
+      due = e->deadline_ns (e->user, now_ns);
+      if (due == 0 || due > now_ns)
+        {
+          i++;
+          continue;
+        }
+      e->round = round;
+      e->fire (e->user, now_ns);
+      i = 0;
+    }
 }
 
 void

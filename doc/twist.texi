@@ -2323,7 +2323,11 @@ otherwise be waited for.  It ends at the login: a transfer that takes longer
 than the limit is not cut off by it, and a session that is kept for the next
 URL is not connecting at all.  The key exchange gets the same time, not a limit
 of its own.  The other protocols have no greeting to wait for, and a server
-that is silent is waited for until @option{--max-time}.
+that is silent is waited for until @option{--max-time}.  HTTP/3 has no TCP
+connect: its QUIC handshake is the connection, and it is the handshake that the
+limit is for, with status 28 when a server never answers it (@code{smbs} over
+QUIC is the same).  It was not limited before, but by quickstep's idle timeout
+of 30 seconds, as a closed connection (status 52).
 @option{--max-time} limits the whole, as before.
 
 @subheading Through a proxy

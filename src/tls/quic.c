@@ -43,6 +43,8 @@
 
 struct twist_quic
 {
+  /* The limit for the handshake, until it is done.  */
+  struct twist_timer *connect_timer;
   /* A second name the certificate must be valid for, or NULL.  */
   char *also_name;
   struct twist_connection *twist;
@@ -234,6 +236,11 @@ ev_connected (void *user, const gq_tls_info *info)
   struct twist_quic *q = user;
   uint64_t id = 0;
 
+  if (q->connect_timer != NULL)
+    {
+      twist_timer_cancel (q->connect_timer);
+      q->connect_timer = NULL;
+    }
   if (twist_client_auth_missing (info))
     {
       gq_conn_close (q->conn, twist_loop_now_ns (q->loop), 1, 1, NULL);
@@ -1079,6 +1086,9 @@ quic_free (void *p)
 
   if (q == NULL)
     return;
+  if (q->connect_timer != NULL)
+    twist_timer_cancel (q->connect_timer);
+  twist_loop_aux_remove (q->loop, q);
   gq_endpoint_free (q->ep);
   if (q->qlog != NULL)
     fclose (q->qlog);
@@ -1273,6 +1283,18 @@ twist_quic_can_open (struct twist_connection *conn)
   return 1;
 }
 
+/* The handshake was not done in time: the connection has failed as one that
+   could not be made does.  There is no one to tell, the peer has not answered
+   (and if it has, the handshake is done, and this is cancelled).  */
+static void
+quic_connect_timeout (void *user)
+{
+  struct twist_quic *q = user;
+
+  q->connect_timer = NULL;
+  twist_connection_fail (q->twist, TWIST_ERR_TIMEOUT);
+}
+
 int
 twist_quic_dial (struct twist_loop *loop, const char *server_name,
                  const char *alpn, const struct twist_dns_addr *addr,
@@ -1460,8 +1482,18 @@ twist_quic_dial (struct twist_loop *loop, const char *server_name,
       return TWIST_ERR_TLS;
     }
   quic_flush (q, now);
-  twist_loop_set_aux_timeout (q->loop, quic_deadline, q);
-  twist_loop_set_aux_fire (q->loop, quic_fire);
+  /* The loop wakes this connection for its timers (the loss and idle ones,
+     and the path MTU probe), as it does every other connection of the loop:
+     the one that was dialled last had them all to itself, and the one that
+     was freed was still asked.  */
+  if (twist_loop_aux_add (q->loop, quic_deadline, quic_fire, q) != TWIST_OK)
+    {
+      twist_connection_free (q->twist);
+      return TWIST_ERR_NOMEM;
+    }
+  if (opts != NULL && opts->connect_timeout_ms > 0)
+    twist_loop_schedule (loop, twist_loop_now (loop) + opts->connect_timeout_ms,
+                         quic_connect_timeout, q, &q->connect_timer);
   *out = q->twist;
   return TWIST_OK;
 }
@@ -1475,16 +1507,20 @@ quic_connect (struct twist_transfer *transfer,
               const struct twist_dns_addr *addr,
               int port, struct twist_connection **out)
 {
+  struct twist_quic_opts opts;
+
   if (transfer == NULL || transfer->url == NULL || transfer->url->host == NULL
       || addr == NULL)
     return TWIST_ERR_INVAL;
   if (!twist_transfer_quic_ok (transfer))
     return TWIST_ERR_UNSUPPORTED;
+  memset (&opts, 0, sizeof opts);
+  opts.connect_timeout_ms = (uint64_t) transfer->connect_timeout_ms;
   return twist_quic_dial (transfer->loop, transfer->url->host, "h3", addr,
                           port,
                           transfer->cainfo, transfer->capath,
                           transfer->sslcert,
-                          transfer->sslkey, transfer->verifypeer, NULL, out);
+                          transfer->sslkey, transfer->verifypeer, &opts, out);
 }
 
 int

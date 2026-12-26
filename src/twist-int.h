@@ -570,12 +570,15 @@ long twist_loop_next_timeout (struct twist_loop *loop, uint64_t now_ms);
 void twist_loop_set_watch (struct twist_loop *loop,
                            void (*watch) (void *, int fd, int interest),
                            void *user);
-void twist_loop_set_aux_timeout (struct twist_loop *loop,
-                                 uint64_t (*deadline_ns) (void *,
-                                                          uint64_t now_ns),
-                                 void *user);
-void twist_loop_set_aux_fire (struct twist_loop *loop,
-                              void (*fire) (void *, uint64_t now_ns));
+/* A connection that wants the loop's time (QUIC's timers are the library's,
+   not ours): DEADLINE_NS says when it next does, in the libraries' time (ns
+   since the epoch, 0: not at all), and FIRE is called when that has come.
+   Any number of them: an HTTP/3 connection through a proxy is two.  What is
+   freed is removed first, by its USER.  */
+int twist_loop_aux_add (struct twist_loop *loop,
+                        uint64_t (*deadline_ns) (void *, uint64_t now_ns),
+                        void (*fire) (void *, uint64_t now_ns), void *user);
+void twist_loop_aux_remove (struct twist_loop *loop, void *user);
 int twist_loop_schedule (struct twist_loop *loop, uint64_t deadline_ms,
                          void (*cb) (void *), void *user,
                          struct twist_timer **out);
@@ -1070,6 +1073,11 @@ struct twist_quic_opts
   int datagrams;
   int (*send) (void *user, const uint8_t *data, size_t len);
   void *send_user;
+  /* The handshake must be done within this many ms, or the connection fails
+     with TWIST_ERR_TIMEOUT (0: it is not limited, but by quickstep's idle
+     timeout).  QUIC has no connect to be limited, so the handshake is the
+     connection and this is the transfer's connect timeout.  */
+  uint64_t connect_timeout_ms;
 };
 
 int twist_quic_dial (struct twist_loop *loop, const char *server_name,

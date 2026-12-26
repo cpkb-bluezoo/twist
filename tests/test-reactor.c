@@ -74,6 +74,83 @@ aux_fire (void *user, uint64_t now_ns)
   aux_fired++;
 }
 
+/* More than one connection wants the loop's time (an HTTP/3 connection to a
+   proxy and the one through it, two to different origins): each is asked for
+   its deadline and each is fired, and one that is taken away is not asked
+   again.  There was one place for them, the last to ask had it, and a
+   connection that was freed was still the one asked.  */
+struct aux_conn
+{
+  uint64_t due_ms;
+  int fired;
+  struct twist_loop *loop;
+  struct aux_conn *remove_on_fire;
+};
+
+static uint64_t
+many_deadline (void *user, uint64_t now_ns)
+{
+  struct aux_conn *c = user;
+
+  (void) now_ns;
+  return c->due_ms == 0 ? 0 : twist_clock_ns_of_ms (c->due_ms);
+}
+
+static void
+many_fire (void *user, uint64_t now_ns)
+{
+  struct aux_conn *c = user;
+
+  (void) now_ns;
+  c->fired++;
+  c->due_ms = 0;
+  if (c->remove_on_fire != NULL)
+    {
+      twist_loop_aux_remove (c->loop, c->remove_on_fire);
+      c->remove_on_fire->fired = -100;
+    }
+}
+
+static void
+test_aux_many (void)
+{
+  struct twist_loop *loop = twist_loop_new (1);
+  struct aux_conn a = { 3000, 0, loop, NULL };
+  struct aux_conn b = { 2000, 0, loop, NULL };
+  struct aux_conn c = { 2000, 0, loop, NULL };
+
+  check (loop != NULL, "loop");
+  twist_loop_set_now (loop, fake_now, NULL);
+  clock_ms = 1000;
+  check (twist_loop_aux_add (loop, many_deadline, many_fire, &a) == TWIST_OK
+         && twist_loop_aux_add (loop, many_deadline, many_fire, &b) == TWIST_OK
+         && twist_loop_aux_add (loop, many_deadline, many_fire, &c) == TWIST_OK,
+         "three added");
+  check (twist_loop_next_timeout (loop, clock_ms) == 1000,
+         "the earliest of them");
+  clock_ms = 2000;
+  twist_loop_on_timer (loop, clock_ms);
+  check (a.fired == 0 && b.fired == 1 && c.fired == 1,
+         "every one that is due is fired, and no other");
+  twist_loop_on_timer (loop, clock_ms);
+  check (b.fired == 1 && c.fired == 1, "and not again");
+  check (twist_loop_next_timeout (loop, clock_ms) == 1000, "the next");
+  /* One that is taken away is not asked for its deadline, which would be
+     reading what is freed.  */
+  twist_loop_aux_remove (loop, &a);
+  a.due_ms = 1;
+  check (twist_loop_next_timeout (loop, clock_ms) == -1, "a removed one");
+  twist_loop_aux_remove (loop, &a);
+  /* One that takes another away while it fires: that one is not fired.  */
+  b.due_ms = 2500;
+  c.due_ms = 2500;
+  b.remove_on_fire = &c;
+  clock_ms = 2500;
+  twist_loop_on_timer (loop, clock_ms);
+  check (b.fired == 2 && c.fired == -100, "one removed in a fire is not fired");
+  twist_loop_free (loop);
+}
+
 static void
 test_timer (void)
 {
@@ -87,10 +164,10 @@ test_timer (void)
   check (twist_loop_schedule (loop, 5000, timer_cb, &hits, &timer) == TWIST_OK,
          "schedule");
   check (twist_loop_next_timeout (loop, clock_ms) == 4000, "heap timeout");
-  twist_loop_set_aux_timeout (loop, aux_deadline, NULL);
+  check (twist_loop_aux_add (loop, aux_deadline, aux_fire, NULL) == TWIST_OK,
+         "aux added");
   check (twist_loop_next_timeout (loop, clock_ms) == 1500, "aux earlier");
   clock_ms = 2500;
-  twist_loop_set_aux_fire (loop, aux_fire);
   twist_loop_on_timer (loop, clock_ms);
   check (aux_fired == 1, "aux fire");
   check (hits == 0, "timer not yet");
@@ -105,7 +182,7 @@ test_timer (void)
   twist_loop_on_timer (loop, clock_ms);
   check (hits == 0, "cancelled");
   clock_ms = 1000;
-  twist_loop_set_aux_timeout (loop, NULL, NULL);
+  twist_loop_aux_remove (loop, NULL);
   check (twist_loop_schedule (loop, 4000, timer_cb, &hits, &timer) == TWIST_OK,
          "schedule early");
   check (twist_loop_schedule (loop, 7000, timer_cb, &hits, NULL) == TWIST_OK,
@@ -1041,6 +1118,7 @@ int
 main (void)
 {
   test_timer ();
+  test_aux_many ();
   test_cmdq ();
   test_cmdq_producers ();
   test_connection ();

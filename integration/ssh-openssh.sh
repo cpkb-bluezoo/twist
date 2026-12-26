@@ -335,9 +335,13 @@ t -k --key "$work/userkey" -C - "sftp://$user@$base$work/srv/data.bin" \
   >/dev/null 2>&1
 rc=$?
 check "$([ $rc -eq 2 ] && echo ok)" "-C - to the terminal is refused (got $rc)"
-t -C 10 -o /dev/null "http://127.0.0.1:9/" >/dev/null 2>&1
+t -C 10 -o /dev/null "dict://127.0.0.1:9/d:word" >/dev/null 2>&1
 rc=$?
 check "$([ $rc -eq 2 ] && echo ok)" "-C on another scheme is refused (got $rc)"
+# http takes -C for a download (Range), and refuses it for an upload.
+t -C 10 -T /dev/null -o /dev/null "http://127.0.0.1:9/" >/dev/null 2>&1
+rc=$?
+check "$([ $rc -eq 2 ] && echo ok)" "-C on an http upload is refused (got $rc)"
 
 # 12. Ranges.
 t -k --key "$work/userkey" -r 1000-1999 -o "$work/out" \

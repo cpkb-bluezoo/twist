@@ -1650,6 +1650,47 @@ connect_timeout_case (const char *scheme, const char *path,
   close (fd);
 }
 
+/* HTTP/3 has no TCP connect: the handshake is the connection, and the connect
+   timeout is the limit for it.  The "server" is a UDP socket that is bound and
+   never read, so the handshake is never answered.  Without the limit it ended
+   when quickstep's idle timeout did, 30 seconds, whatever the option said, and
+   as a closed connection.  The transfer's own timeout is longer than that, and
+   HTTP/3 is required, so there is no other way for it to go.  */
+static void
+connect_timeout_quic (int version)
+{
+  struct sockaddr_in sin;
+  socklen_t len = sizeof sin;
+  int fd = socket (AF_INET, SOCK_DGRAM, 0);
+  twist_runtime *runtime = twist_runtime_new ();
+  twist_transfer *transfer = twist_transfer_new ();
+  struct check_job job = { 0, 0, 0 };
+  char url[96];
+
+  memset (&sin, 0, sizeof sin);
+  sin.sin_family = AF_INET;
+  sin.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+  check (fd >= 0 && bind (fd, (struct sockaddr *) &sin, sizeof sin) == 0
+         && getsockname (fd, (struct sockaddr *) &sin, &len) == 0
+         && runtime != NULL && transfer != NULL, "quic connect timeout setup");
+  if (fd < 0)
+    return;
+  snprintf (url, sizeof url, "https://127.0.0.1:%d/", ntohs (sin.sin_port));
+  twist_transfer_setopt (transfer, TWISTOPT_URL, url);
+  twist_transfer_setopt (transfer, TWISTOPT_SSL_VERIFYPEER, 0L);
+  twist_transfer_setopt (transfer, TWISTOPT_HTTP_VERSION, (long) version);
+  twist_transfer_setopt (transfer, TWISTOPT_CONNECTTIMEOUT_MS, 300L);
+  twist_transfer_setopt (transfer, TWISTOPT_TIMEOUT_MS, 60000L);
+  check (twist_runtime_start (runtime, transfer, check_job_done, &job)
+         == TWIST_OK, "quic connect timeout start");
+  check (check_pump (runtime, &job, 5000) && job.calls == 1
+         && job.result == TWIST_ERR_TIMEOUT,
+         "an HTTP/3 handshake that is not answered ends at the connect timeout");
+  twist_transfer_free (transfer);
+  twist_runtime_free (runtime);
+  close (fd);
+}
+
 static void
 test_connect_timeout (void)
 {
@@ -1665,6 +1706,7 @@ test_connect_timeout (void)
   connect_timeout_case ("gopher", "/1/", NULL, 0);
   connect_timeout_case ("http", "/", NULL, 0);
   connect_timeout_case ("mqtt", "/x", NULL, 0);
+  connect_timeout_quic (TWIST_HTTP_VERSION_3ONLY);
 }
 
 /* A Unix socket in place of the host and port of the URL (TWISTOPT_UNIX_SOCKET
