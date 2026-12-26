@@ -6,6 +6,13 @@ Please send Twist bug reports to <dog@gnu.org>
 
 Version 0.1 - unreleased
 
+  * http, ftp, smtp, imap, pop3: the addresses of an https proxy that a tunnel
+    is made through (https://, ftp, smtp and the others) are raced as an
+    origin's are (RFC 8305), by the connection that the tunnels to the proxy
+    share.  It was made to one address, so a proxy whose first address hung or
+    refused was the end of the transfer.  A tunnel no longer looks up the name
+    of its proxy first.  HTTP/3 and QUIC through a proxy still use one address
+
   * http: the name of a target that is reached through an HTTP proxy, or through
     socks5h:// or socks4a://, is no longer looked up here first.  The proxy
     looks it up, so a name that only the proxy knows is reached, as with the

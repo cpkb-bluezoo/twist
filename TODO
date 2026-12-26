@@ -96,11 +96,10 @@ Found by bench/ (twist against curl), not looked into
 DNS (src/dns, RFC 8305)
 
   - HTTP/3 and QUIC under a proxy use one address (IPv4 if there is one) and
-    are not raced, and neither is HTTP/3 to an origin.  Nor is the tunnel to
-    an https proxy (http, and ftp and the mail protocols), which is a shared
-    hub made with the proxy's one address (twist_tunnel_connect); racing it
-    means the hub racing its connection, and the hub's key holds the address.
-    A TCP connection through any other proxy is raced, as an origin's is.
+    are not raced, and neither is HTTP/3 to an origin.  A TCP connection
+    through a proxy is raced, as an origin's is, and so is the tunnel to an
+    https proxy (the hub that tunnels share races its connection, and its key
+    is the proxy's name, not an address).
   - RFC 10029: the types in one message, the extra ones in an MQTYPE-Query
     option, and the server says which it included.  None of 1.1.1.1, 8.8.8.8
     and 9.9.9.9 does yet (tried), so the queries go out separately in one

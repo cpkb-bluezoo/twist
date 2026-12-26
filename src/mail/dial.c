@@ -109,10 +109,10 @@ arm_timeout (struct twist_mail_link *link)
                          on_timeout, link, &link->timer);
 }
 
-/* Through an https proxy: the tunnel makes its own connection to the proxy, to
-   the one address that was found.  */
+/* Through an https proxy: the tunnel makes its own connection to the proxy,
+   looking up its name and racing its addresses.  */
 static int
-dial_tunnel (struct twist_mail_link *link, const struct twist_dns_addr *addr)
+dial_tunnel (struct twist_mail_link *link)
 {
   struct twist_connection *c;
   struct twist_tunnel_spec spec;
@@ -127,7 +127,7 @@ dial_tunnel (struct twist_mail_link *link, const struct twist_dns_addr *addr)
   spec.port = link->transfer->url->port > 0
     ? link->transfer->url->port
     : twist_url_default_port (link->transfer->url->scheme);
-  rc = twist_tunnel_connect (link->transfer, &spec, addr, link->handler,
+  rc = twist_tunnel_connect (link->transfer, &spec, link->handler,
                              link->user, &c);
   link->conn = c;
   return rc;
@@ -166,23 +166,6 @@ race_failed (void *user, int err)
 
   if (link->fail != NULL)
     link->fail (link->user, err);
-}
-
-static void
-on_resolved (void *user, int err, const struct twist_dns_addr *addr)
-{
-  struct twist_mail_link *link = user;
-  int rc;
-
-  if (err != TWIST_OK || addr == NULL)
-    {
-      if (link->fail != NULL)
-        link->fail (link->user, err != TWIST_OK ? err : TWIST_ERR_RESOLVE);
-      return;
-    }
-  rc = dial_tunnel (link, addr);
-  if (rc != TWIST_OK && link->fail != NULL)
-    link->fail (link->user, rc);
 }
 
 int
@@ -263,14 +246,7 @@ twist_mail_link_open (struct twist_mail_link *link,
     return TWIST_ERR_NOMEM;
   arm_timeout (link);
   if (link->tls_tunnel)
-    {
-      int rc = twist_dns_resolve_transfer (transfer, link->dial_host,
-                                           on_resolved, link);
-
-      if (rc != TWIST_OK)
-        return rc;
-      return TWIST_OK;
-    }
+    return dial_tunnel (link);
   /* The connection is made, and its handler set, before the name is looked up:
      the first address that comes is tried at once, and the connection can be
      up before the lookup is over.  */

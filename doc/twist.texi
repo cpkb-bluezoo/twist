@@ -1603,8 +1603,9 @@ at once, so that it takes a single round trip.  A name with only an IPv6 address
 is reached over IPv6.  When a name has several addresses the connection is
 raced (RFC 8305): IPv6 is tried first, then IPv4, the families taking turns,
 the next address after 250 ms or at once if an attempt fails, and the first
-to connect is used, and so are the addresses of a proxy that is reached over TCP.
-HTTP/3, QUIC through a proxy, and the tunnel to an https proxy use one address.
+to connect is used, and so are the addresses of a proxy that is reached over TCP
+and of an https proxy that a tunnel is made through.  HTTP/3 and QUIC through a
+proxy use one address.
 @item --doh-url @var{url}
 Resolve host names through this DNS-over-HTTPS server instead of
 @option{--dns-order}.  The URL must use HTTPS.  The server's name is

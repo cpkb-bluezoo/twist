@@ -655,7 +655,8 @@ new_data_proxy (struct twist_ftp *f)
 }
 
 /* A tunnel through the https proxy to PORT of the server, which is the
-   connection in *SLOT; f->peer is the proxy's address.  */
+   connection in *SLOT.  The tunnel looks up the proxy and races its
+   addresses.  */
 static int
 dial_tunnel (struct twist_ftp *f, struct twist_connection **slot,
              const struct twist_protocol_handler *handler, int port)
@@ -669,7 +670,7 @@ dial_tunnel (struct twist_ftp *f, struct twist_connection **slot,
   spec.pass = f->tun_pass;
   spec.host = f->transfer->url->host;
   spec.port = port;
-  return twist_tunnel_connect (f->transfer, &spec, &f->peer, handler, f, slot);
+  return twist_tunnel_connect (f->transfer, &spec, handler, f, slot);
 }
 
 static void
@@ -711,7 +712,14 @@ open_data (struct twist_ftp *f, const char *text, size_t len, int epsv)
       return;
     }
   f->data_port = port;
-  if (epsv)
+  if (f->tls_tunnel)
+    {
+      /* The data connection is a tunnel to the server, by name (dial_tunnel):
+         there is no address to find, and the proxy's is no part of it.  */
+      snprintf (f->data_host, sizeof f->data_host, "%s",
+                f->transfer->url->host);
+    }
+  else if (epsv)
     {
       snprintf (f->data_host, sizeof f->data_host, "%s", f->peer.text);
       f->data_addr = f->peer;
@@ -1451,27 +1459,6 @@ ftp_race_failed (void *user, int err)
   ftp_complete (user, err);
 }
 
-/* The proxy's address is known: the control connection is a tunnel to the
-   server through it.  */
-static void
-ctrl_tunnel_resolved (void *user, int err, const struct twist_dns_addr *addr)
-{
-  struct twist_ftp *f = user;
-  int rc;
-
-  if (f->finished)
-    return;
-  if (err != TWIST_OK || addr == NULL)
-    {
-      ftp_complete (f, err != TWIST_OK ? err : TWIST_ERR_RESOLVE);
-      return;
-    }
-  f->peer = *addr;
-  rc = dial_tunnel (f, &f->ctrl, &ftp_ctrl_handler, f->transfer->url->port);
-  if (rc != TWIST_OK)
-    ftp_complete (f, rc);
-}
-
 /* The control connection, made and given its handler, and then the name looked
    up and its addresses raced: the connection can be up before the lookup is
    over.  */
@@ -1485,8 +1472,10 @@ dial_control (struct twist_ftp *f)
 
   if (f->tls_tunnel)
     {
-      rc = twist_dns_resolve_transfer (f->transfer, f->dial_host,
-                                       ctrl_tunnel_resolved, f);
+      /* The control connection is a tunnel to the server through the proxy,
+         which looks up the proxy's name and races its addresses.  */
+      rc = dial_tunnel (f, &f->ctrl, &ftp_ctrl_handler,
+                        f->transfer->url->port);
       if (rc != TWIST_OK)
         ftp_complete (f, rc);
       return;

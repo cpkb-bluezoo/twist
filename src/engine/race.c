@@ -60,7 +60,10 @@ struct race_dial;
 
 struct twist_race
 {
-  struct twist_transfer *transfer;
+  /* What the attempts take from the transfer is taken at the start, by value:
+     a race can outlive the transfer that began it, as a hub's does (a hub is
+     shared, and the transfer that made it may end first).  */
+  unsigned tls_versions;
   struct twist_loop *loop;
   struct twist_connection *target;
   int port;
@@ -283,7 +286,7 @@ start_attempt (struct twist_race *r, const struct twist_dns_addr *addr)
   c = twist_connection_new (r->loop);
   if (c == NULL)
     return TWIST_ERR_NOMEM;
-  twist_connection_set_tls_versions (c, twist_transfer_tls_versions (r->transfer));
+  twist_connection_set_tls_versions (c, r->tls_versions);
   twist_connection_endpoint (c)->user_data = a;
   twist_connection_set_handler (c, &attempt_handler);
   /* Set before the connect: it can connect at once.  */
@@ -357,7 +360,7 @@ twist_race_new (struct twist_transfer *transfer,
   r = calloc (1, sizeof *r);
   if (r == NULL)
     return NULL;
-  r->transfer = transfer;
+  r->tls_versions = twist_transfer_tls_versions (transfer);
   r->loop = transfer->loop;
   r->target = target;
   r->port = port;

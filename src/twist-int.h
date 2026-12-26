@@ -3092,18 +3092,20 @@ struct twist_tunnel_spec
   int port;
 };
 
-/* Make a tunnel to the target through the https proxy at PROXY_ADDR (already
-   looked up) and give back a connection, OUT, that is the tunnel: the
-   protocol uses it as it would a socket to the target.  HANDLER and USER are
-   its; HANDLER->connected is called when the proxy has said yes, and an error
-   when it has not.  The connection is the caller's to free, which ends the
-   tunnel.  If this fails OUT is still set, and is to be freed.
+/* Make a tunnel to the target through the https proxy named in SPEC and give
+   back a connection, OUT, that is the tunnel: the protocol uses it as it would
+   a socket to the target.  HANDLER and USER are its; HANDLER->connected is
+   called when the proxy has said yes, and an error when it has not.  The
+   connection is the caller's to free, which ends the tunnel.  If this fails
+   OUT is still set, and is to be freed.
+
+   The name of the proxy is looked up here, and its addresses raced (RFC 8305)
+   by the connection that is made, so that the caller has no lookup to make.
 
    Tunnels to one proxy share a connection when it speaks HTTP/2: each is a
    stream of it, and the connection is kept a while when the last has gone.  */
 int twist_tunnel_connect (struct twist_transfer *transfer,
                           const struct twist_tunnel_spec *spec,
-                          const struct twist_dns_addr *proxy_addr,
                           const struct twist_protocol_handler *handler,
                           void *user, struct twist_connection **out);
 

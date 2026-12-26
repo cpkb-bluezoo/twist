@@ -87,7 +87,6 @@ struct twist_tunnel
   enum tunnel_state state;
   uint32_t stream;
   int status;			/* The proxy's answer.  */
-  struct twist_dns_addr addr;	/* The proxy, to go to another hub.  */
   int proxy_port;
   char *proxy_host;
   char *authority;		/* host:port of the target.  */
@@ -106,6 +105,7 @@ struct tunnel_hub
   struct twist_lane *lane;
   struct twist_loop *loop;
   struct twist_connection *outer;
+  struct twist_race *race;	/* The addresses of the proxy, tried.  */
   struct twist_h2 *h2c;
   enum hub_state state;
   int exclusive;		/* Made for one tunnel: HTTP/1.1 is expected.  */
@@ -143,6 +143,8 @@ hub_free (struct tunnel_hub *hub)
   for (t = hub->tunnels; t != NULL; t = t->next)
     t->hub = NULL;
   twist_h2_free (hub->h2c);
+  /* The race first: it has the connection as its target.  */
+  twist_race_free (hub->race);
   twist_connection_free (hub->outer);
   if (hub->key != NULL)
     {
@@ -964,27 +966,25 @@ basic_of (const char *user, const char *pass)
   return enc;
 }
 
-/* Which connection a tunnel can share: the proxy's address and name, how it
-   is trusted and the credentials it is given.  */
+/* Which connection a tunnel can share: the proxy's name and port, how it is
+   trusted and the credentials it is given.  Not an address: the hub makes the
+   connection by racing the addresses of the name, and it is the same proxy
+   whichever of them it is reached by.  */
 static char *
-key_of (const struct twist_transfer *e, const struct twist_dns_addr *a,
-        const char *host, int port, const char *auth)
+key_of (const struct twist_transfer *e, const char *host, int port,
+        const char *auth)
 {
   const char *ca = e->proxy_cainfo != NULL ? e->proxy_cainfo : e->cainfo;
   const char *cp = e->proxy_cainfo != NULL ? NULL : e->capath;
-  char abuf[sizeof a->addr * 2 + 1];
-  size_t i, n;
+  size_t n;
   char *k;
 
-  for (i = 0; i < sizeof a->addr; i++)
-    snprintf (abuf + i * 2, 3, "%02x", a->addr[i]);
-  n = strlen (abuf) + strlen (host) + strlen (auth != NULL ? auth : "")
+  n = strlen (host) + strlen (auth != NULL ? auth : "")
       + strlen (ca != NULL ? ca : "") + strlen (cp != NULL ? cp : "") + 64;
   k = twist_xmalloc (n);
   if (k == NULL)
     return NULL;
-  snprintf (k, n, "%d|%s|%u|%d|%s|%d|%s|%s|%s", a->family, abuf,
-            (unsigned) a->scope_id, port, host, e->proxy_verifypeer != 0,
+  snprintf (k, n, "%d|%s|%d|%s|%s|%s", port, host, e->proxy_verifypeer != 0,
             auth != NULL ? auth : "", ca != NULL ? ca : "",
             cp != NULL ? cp : "");
   return k;
@@ -1025,35 +1025,24 @@ hub_new (struct twist_tunnel *t)
   return hub;
 }
 
+/* The name of the proxy could not be had: no address was tried.  */
+static void
+hub_race_failed (void *user, int err)
+{
+  hub_fail (user, err);
+}
+
+/* The connection to the proxy: its name is looked up and its addresses raced
+   (RFC 8305), the first at once and the next after the delay or when the one
+   before fails, as an origin's are.  The race is the hub's, not the
+   transfer's: the transfer that made the hub may end while others wait on it,
+   and the race has taken what it needs from it.  The transfer's options are
+   used for the lookup and the connect timeout, which is its alone.  */
 static int
 hub_dial (struct tunnel_hub *hub, const struct twist_tunnel *t)
 {
-  struct sockaddr_in sin;
-  struct sockaddr_in6 sin6;
-  const void *sa;
-  size_t salen;
-
-  if (t->addr.family == 6)
-    {
-      memset (&sin6, 0, sizeof sin6);
-      sin6.sin6_family = AF_INET6;
-      memcpy (&sin6.sin6_addr, t->addr.addr, 16);
-      sin6.sin6_scope_id = t->addr.scope_id;
-      sin6.sin6_port = htons ((uint16_t) t->proxy_port);
-      sa = &sin6;
-      salen = sizeof sin6;
-    }
-  else
-    {
-      memset (&sin, 0, sizeof sin);
-      sin.sin_family = AF_INET;
-      memcpy (&sin.sin_addr, t->addr.addr, 4);
-      sin.sin_port = htons ((uint16_t) t->proxy_port);
-      sa = &sin;
-      salen = sizeof sin;
-    }
-  return twist_connection_connect (hub->outer, sa, salen,
-                                   (uint64_t) t->transfer->connect_timeout_ms);
+  return twist_race_dial (t->transfer, hub->outer, hub->proxy_host,
+                          t->proxy_port, hub_race_failed, hub, &hub->race);
 }
 
 /* Put the tunnel on a hub: one that is up and has a stream to give, or is
@@ -1121,7 +1110,6 @@ tunnel_place (struct twist_tunnel *t)
 int
 twist_tunnel_connect (struct twist_transfer *transfer,
                       const struct twist_tunnel_spec *spec,
-                      const struct twist_dns_addr *proxy_addr,
                       const struct twist_protocol_handler *handler,
                       void *user, struct twist_connection **out)
 {
@@ -1137,7 +1125,6 @@ twist_tunnel_connect (struct twist_transfer *transfer,
     return TWIST_ERR_NOMEM;
   t->transfer = transfer;
   t->loop = transfer->loop;
-  t->addr = *proxy_addr;
   t->proxy_port = spec->proxy_port;
   t->proxy_host = twist_strdup (spec->proxy_host);
   t->authority = authority_of (spec->host, spec->port);
@@ -1169,8 +1156,7 @@ twist_tunnel_connect (struct twist_transfer *transfer,
   free (split);
   t->inner = twist_connection_new (transfer->loop);
   if (t->proxy_host != NULL && (u == NULL || t->auth != NULL))
-    t->key = key_of (transfer, proxy_addr, spec->proxy_host, spec->proxy_port,
-                     t->auth);
+    t->key = key_of (transfer, spec->proxy_host, spec->proxy_port, t->auth);
   if (t->proxy_host == NULL || t->authority == NULL || t->inner == NULL
       || t->key == NULL || (u != NULL && t->auth == NULL))
     {

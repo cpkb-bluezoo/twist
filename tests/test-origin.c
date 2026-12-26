@@ -1252,6 +1252,141 @@ test_proxy_raced (void)
   unlink (path);
 }
 
+/* The same for the tunnel to an https proxy (http, and ftp and the mail
+   protocols, go through one), which is a connection shared by the transfers
+   that use it.  The server here speaks plain HTTP, so the handshake with it
+   fails and so does every transfer; what is looked at is the connection made
+   before it: the first address (IPv6, which hangs) is tried, the second is
+   reached after the delay, and one connection serves the transfers that were
+   started together.  The tunnel used to be made to one address, and was not
+   raced.  */
+static void
+tunnel_hosts (char *path, size_t cap)
+{
+  int fd;
+  FILE *f;
+
+  snprintf (path, cap, "/tmp/twist-hosts-XXXXXX");
+  fd = mkstemp (path);
+  f = fd >= 0 ? fdopen (fd, "w") : NULL;
+  check (f != NULL, "a hosts file");
+  if (f == NULL)
+    return;
+  fputs ("::1 proxy.test\n127.0.0.1 proxy.test\n127.0.0.1 origin.test\n", f);
+  fclose (f);
+  twist_dns_set_hosts_file (path);
+}
+
+static void
+tunnel_make (struct run *r, int i, const struct srv *s, int port)
+{
+  char proxy[64];
+  char url[64];
+
+  snprintf (proxy, sizeof proxy, "https://proxy.test:%d", s->port);
+  snprintf (url, sizeof url, "https://origin.test:%d/x", port);
+  r->t[i] = twist_transfer_new ();
+  twist_transfer_setopt (r->t[i], TWISTOPT_URL, url);
+  twist_transfer_setopt (r->t[i], TWISTOPT_PROXY, proxy);
+  twist_transfer_setopt (r->t[i], TWISTOPT_WRITEFUNCTION, count_body);
+  twist_transfer_setopt (r->t[i], TWISTOPT_WRITEDATA, &r->got[i]);
+  twist_transfer_setopt (r->t[i], TWISTOPT_TIMEOUT_MS, 5000L);
+}
+
+static void
+tunnel_end (struct srv *s, char *path)
+{
+  srv_stop (s);
+  twist_race_set_stall (NULL);
+  twist_race_set_delay (0);
+  twist_dns_set_hosts_file ("/nonexistent/twist-hosts");
+  unlink (path);
+}
+
+static void
+test_tunnel_raced (void)
+{
+  struct srv s;
+  struct run r;
+  char path[64];
+
+  tunnel_hosts (path, sizeof path);
+  twist_race_set_delay (50);
+  twist_race_set_stall (stall_v6);
+  v6_attempts = 0;
+  check (srv_start (&s, 0, 0) == 0, "server");
+  check (run_open (&r), "runtime");
+  tunnel_make (&r, 0, &s, 81);
+  run_go (&r, 0);
+  check (run_wait (&r, 1), "the transfer ends");
+  check (ld (&v6_attempts) == 1, "the tunnel's IPv6 address is tried first");
+  check (ld (&s.accepts) == 1, "and the second address is reached");
+  check (r.job[0].result != TWIST_OK
+         && r.job[0].result != TWIST_ERR_CONNECT
+         && r.job[0].result != TWIST_ERR_TIMEOUT,
+         "so the failure is the handshake's");
+  run_close (&r, 1);
+  tunnel_end (&s, path);
+}
+
+static void
+test_tunnel_shared_raced (void)
+{
+  struct srv s;
+  struct run r;
+  char path[64];
+
+  tunnel_hosts (path, sizeof path);
+  twist_race_set_delay (50);
+  twist_race_set_stall (stall_v6);
+  v6_attempts = 0;
+  check (srv_start (&s, 0, 0) == 0, "server");
+  check (run_open (&r), "runtime");
+  tunnel_make (&r, 0, &s, 81);
+  tunnel_make (&r, 1, &s, 82);
+  run_go (&r, 0);
+  run_go (&r, 1);
+  check (run_wait (&r, 2), "both end");
+  check (ld (&v6_attempts) == 1, "one race for both");
+  check (ld (&s.accepts) == 1, "one connection to the proxy");
+  check (r.job[0].result != TWIST_OK && r.job[1].result != TWIST_OK,
+         "both fail with the handshake");
+  run_close (&r, 2);
+  tunnel_end (&s, path);
+}
+
+/* The transfer that began the connection to the proxy is cancelled and freed
+   while the race is on, and the one waiting for it goes on: the race must not
+   hold what the first transfer owned.  */
+static void
+test_tunnel_leader_gone (void)
+{
+  struct srv s;
+  struct run r;
+  char path[64];
+
+  tunnel_hosts (path, sizeof path);
+  twist_race_set_delay (300);
+  twist_race_set_stall (stall_v6);
+  v6_attempts = 0;
+  check (srv_start (&s, 0, 0) == 0, "server");
+  check (run_open (&r), "runtime");
+  tunnel_make (&r, 0, &s, 81);
+  tunnel_make (&r, 1, &s, 82);
+  run_go (&r, 0);
+  run_go (&r, 1);
+  check (twist_runtime_cancel (r.runtime, r.t[0]) == TWIST_OK, "cancel");
+  check (run_wait (&r, 1), "the first ends");
+  check (r.job[0].result == TWIST_ERR_ABORTED, "aborted");
+  twist_transfer_free (r.t[0]);
+  r.t[0] = NULL;
+  check (run_wait (&r, 2), "the second ends");
+  check (ld (&s.accepts) == 1, "the race went on to the second address");
+  check (r.job[1].result != TWIST_OK, "and the handshake failed");
+  run_close (&r, 2);
+  tunnel_end (&s, path);
+}
+
 /* The name of an origin that is reached through a proxy is not looked up here:
    the proxy does it, and it may be a name that only the proxy knows.  Nothing
    but the proxy is in the hosts file, and the origin's name is under .invalid,
@@ -1450,6 +1585,12 @@ main (void)
   LOOPBACK (test_h2_ping ());
   announce ("test_proxy_raced");
   LOOPBACK (test_proxy_raced ());
+  announce ("test_tunnel_raced");
+  LOOPBACK (test_tunnel_raced ());
+  announce ("test_tunnel_shared_raced");
+  LOOPBACK (test_tunnel_shared_raced ());
+  announce ("test_tunnel_leader_gone");
+  LOOPBACK (test_tunnel_leader_gone ());
   announce ("test_proxy_origin_not_looked_up");
   LOOPBACK (test_proxy_origin_not_looked_up ());
   announce ("test_leader_fails");

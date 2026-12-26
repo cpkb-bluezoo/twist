@@ -3947,8 +3947,7 @@ dial (struct twist_http *h, const struct twist_dns_addr *addr)
       spec.port = h->transfer->url->port > 0
         ? h->transfer->url->port
         : twist_url_default_port (h->transfer->url->scheme);
-      rc = twist_tunnel_connect (h->transfer, &spec, addr, &h->handler, h,
-                                 &h->conn);
+      rc = twist_tunnel_connect (h->transfer, &spec, &h->handler, h, &h->conn);
       if (rc != TWIST_OK)
         http_fail (h, rc);
       return;
@@ -4146,9 +4145,18 @@ start_attempt (struct twist_http *h)
         {
           /* TCP to a proxy that is dialled like an origin: the name is looked
              up and its addresses raced (the first at once, the next after the
-             delay), and the origin's addresses are not the proxy's.  The
-             tunnel to an https proxy and QUIC through one take one address.  */
+             delay), and the origin's addresses are not the proxy's.  QUIC
+             through one takes one address.  */
           h->dial_by_name = 1;
+          h->naddrs = 0;
+          dial (h, &h->peer);
+          return;
+        }
+      if (!h->masque && h->tls_tunnel)
+        {
+          /* The tunnel to an https proxy looks the name up and races the
+             addresses itself (tunnel.c): the connection it makes is shared,
+             and is not this transfer's.  */
           h->naddrs = 0;
           dial (h, &h->peer);
           return;
