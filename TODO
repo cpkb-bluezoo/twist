@@ -158,10 +158,18 @@ Runtime
     never comes back is not cancelled (a thread cannot be): it holds one of
     the transfer pool's threads until the process ends, and as many of those as
     there are threads hold up every file transfer behind them, though not a key
-    load.  Letting go of a transfer does not wait for its worker.  Reading in a
-    way that can be given up on needs a different way to read, such as io_uring
-    on Linux.
-  - An io_uring poll backend.
+    load.  Letting go of a transfer does not wait for its worker.  This is
+    the pool only: where there is a ring (Linux with liburing, reactor/
+    uringio.c) a read is cancelled when the transfer is let go of, and no
+    thread is held.  Elsewhere, and on Linux without a ring, it stays.
+  - An io_uring poll backend was looked at and is not planned.  Swapping epoll
+    for IORING_OP_POLL_ADD leaves every read and write a system call and gains
+    nothing a transfer tool with a few connections can measure, at the price of
+    a second backend and completions that can name a freed connection.  The
+    gain that is real is completion-based socket I/O, and QUIC already batches
+    its datagrams (sendmmsg, recvmmsg, UDP_SEGMENT); what is left of
+    HTTP/3's cost is in quickstep (see above), not in system calls.  Measure
+    that system calls are the cost before starting.
 
 
 Protocols not yet done
